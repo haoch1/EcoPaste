@@ -241,7 +241,7 @@ public sealed partial class MainWindow : Window
             NativeWindowHelper.SetVisible(this, false);
             e.Handled = true;
         }
-        else if (e.Key == VirtualKey.Enter && FocusManager.GetFocusedElement(RootGrid.XamlRoot) != NoteBox)
+        else if (e.Key == VirtualKey.Enter && !ReferenceEquals(FocusManager.GetFocusedElement(RootGrid.XamlRoot), NoteBox))
         {
             var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
                 .HasFlag(CoreVirtualKeyStates.Down);
