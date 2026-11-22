@@ -49,7 +49,7 @@ impl EcoPasteView {
                 uniform_list(
                     "clipboard-items-list",
                     count,
-                    cx.processor(|this, range, _window, cx| {
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
                         let theme = this.theme;
                         let mut rows = Vec::with_capacity(range.len());
 

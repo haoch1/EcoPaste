@@ -1,8 +1,6 @@
 //! Windows native desktop integration (single-instance mutex, system tray icon + context menu,
 //! global Alt+V hotkey, DWM rounded dark frame, taskbar icon, and focus-restoring hide/show).
 
-use std::sync::mpsc;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCommand {
     TogglePanel,

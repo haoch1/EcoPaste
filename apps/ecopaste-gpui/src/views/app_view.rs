@@ -316,7 +316,7 @@ impl EcoPasteView {
         if ix < self.items.len() {
             self.selected_idx = ix;
             self.action_preview = None;
-            self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.list_scroll.scroll_to_item(ix, ScrollStrategy::Center);
             self.load_selected_detail(cx);
             cx.notify();
         }

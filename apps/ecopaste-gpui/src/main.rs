@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
 use ecopaste_core_engine::ClipboardEngine;
-use gpui::{px, size, App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{
+    px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+};
 use raw_window_handle::HasWindowHandle;
 
 use crate::assets::EmbeddedAssets;
