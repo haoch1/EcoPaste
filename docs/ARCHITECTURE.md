@@ -43,23 +43,16 @@
 
 ### 3.1 采集热路径与异步加工
 
-```text
-OS Clipboard 变化 (change_count 递增)
-  │
-  ▼ [同步热路径 < 10ms]
-隐私/大小阈值检查 ──► 命中密码管理器 / ConcealedType / 超限 ──► 丢弃
-  │ 通过
-  ▼
-SelfWriteGuard 检查 ──► 命中自身写回指纹 ──► 消费令牌并忽略
-  │ 通过
-  ▼
-BLAKE3 内容指纹去重 ──► 已存在活跃条目 ──► 更新 updated_at & HLC ──► 广播 ItemUpdated
-  │ 新条目
-  ▼
-HTML/RTF/图片写入 CAS (原子落盘) ──► SQLite 单事务写主表 + FTS5 ──► 广播 ItemCaptured
-  │ (若为图片)
-  ▼ [后台异步 Worker]
-解码生成 ≤320px PNG 缩略图写入 CAS + 调用 OcrProvider ──► 更新条目与 FTS5 ──► 广播 ItemUpdated
+```mermaid
+flowchart TD
+    A["系统剪贴板变化 (change_count 递增)"] --> B{"隐私 / 大小阈值检查"}
+    B -- "命中密码管理器 / ConcealedType / 超限" --> Drop1["跳过并丢弃"]
+    B -- "通过" --> C{"SelfWriteGuard 回环检查"}
+    C -- "命中自身写回指纹" --> Drop2["消费令牌并忽略"]
+    C -- "通过" --> D{"BLAKE3 内容指纹去重"}
+    D -- "已存在活跃记录" --> Bump["更新 updated_at 与 HLC"] --> EvUpd["广播 ItemUpdated"]
+    D -- "新内容" --> Store["富文本/图片写入 CAS (原子落盘)<br/>SQLite 单事务写入主表与 FTS5"] --> EvCap["广播 ItemCaptured"]
+    EvCap -. "若为图片 (后台 Worker 异步执行)" .-> Enrich["生成 ≤320px PNG 缩略图写入 CAS<br/>调用 OcrProvider 提取文本并刷新 FTS5"] --> EvUpd2["广播 ItemUpdated"]
 ```
 
 ### 3.2 多语言零 `LIKE` 检索原理

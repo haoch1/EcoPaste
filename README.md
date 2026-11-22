@@ -2,174 +2,152 @@
 
 # EcoPaste
 
-**适用于 macOS 与 Windows 的本地优先、全原生跨平台剪贴板管理工具。**
+**面向 macOS 与 Windows 的本地优先原生剪贴板管理工具**
 
-基于 **Rust 核心引擎 + UniFFI / C ABI + macOS SwiftUI/AppKit & Windows WinUI 3** 彻底重构，零 WebView 内存开销，极致轻快。
+基于 Rust 核心引擎与平台原生界面（macOS SwiftUI/AppKit、Windows WinUI 3）构建，无 WebView 运行时开销。
 
 <br />
 
 [![CI](https://img.shields.io/github/actions/workflow/status/haoch1/EcoPaste/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml)
-![Rust Core](https://img.shields.io/badge/Rust-Core_Engine-b7410e?style=flat-square&logo=rust&logoColor=white)
-![macOS SwiftUI](https://img.shields.io/badge/macOS-SwiftUI_%2B_AppKit-000000?style=flat-square&logo=apple&logoColor=white)
-![Windows WinUI 3](https://img.shields.io/badge/Windows-WinUI_3-0078d4?style=flat-square&logo=windows&logoColor=white)
-![Local-First](https://img.shields.io/badge/Local--First-SQLite_WAL_%2B_CAS-2ea44f?style=flat-square)
-![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-Workspace-000000?style=flat-square&logo=rust&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-WinUI_3-0078D4?style=flat-square&logo=windows&logoColor=white)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](./LICENSE)
 
 <br />
 
-[核心特性](#-核心特性) · [技术架构](#-技术架构) · [快捷操作](#-键盘流快捷操作) · [本地构建](#-本地开发与构建) · [架构文档](./docs/ARCHITECTURE.md)
+[功能概览](#功能概览) · [系统架构](#系统架构) · [快捷键](#快捷键) · [开发与构建](#开发与构建) · [架构文档](./docs/ARCHITECTURE.md)
 
 </div>
 
 ---
 
-## ✨ 项目简介
+## 简介
 
-**EcoPaste** 是一款面向高频效率用户与开发者的开源剪贴板管理工具。本仓库基于 [EcoPasteHub/EcoPaste](https://github.com/EcoPasteHub/EcoPaste) 的产品理念进行**从零架构重构**，放弃内置浏览器（Electron / WebView）路线，采用 **「UI 无关的 Rust 核心引擎 + 平台原生薄 UI 外壳」** 的六边形架构：
+EcoPaste 是一个开源桌面剪贴板管理工具。本项目参考 [EcoPasteHub/EcoPaste](https://github.com/EcoPasteHub/EcoPaste) 的产品定位，采用完全解耦的 **Rust 核心引擎 + 平台原生薄 UI 外壳** 架构重新实现：
 
-- **极致轻量与零延迟唤起**：无常驻 WebView 进程，macOS 端使用真原生非激活 `NSPanel` + 毛玻璃材质，Windows 端使用原生 `WinUI 3` + `Mica` 材质，不抢占前台焦点、按快捷键毫秒级浮现。
-- **重核心、薄界面**：持久化、多语言全文检索、异步缩略图/OCR 加工、智能转换动作、隐私防护与端到端加密同步全部沉淀在 12 个模块化 Rust crate 中，双端原生 UI 只负责状态渲染与意图派发。
-- **面向未来的本地优先设计**：数据默认 100% 留存本机，同时数据模型从第一天就内置 **ULID + 混合逻辑时钟（HLC）+ 软删除墓碑 + 内容寻址存储（CAS）**，天然支持零知识端到端加密（E2EE）多端同步。
+- **无 WebView 开销**：macOS 端基于 SwiftUI 与 AppKit 原生非激活 `NSPanel`，Windows 端基于 WinUI 3 与 Mica 材质，常驻内存低、唤起迅速且不打断前台应用焦点。
+- **核心逻辑全量下沉 Rust**：采集管线、SQLite 持久化、内容寻址存储、多语言检索、转换动作、加密备份与端到端同步均在独立 Cargo Workspace 中实现，双端 UI 仅负责视图渲染与事件订阅。
+- **本地优先、同步就绪**：默认全部数据留存本地，底层数据模型内置 ULID、混合逻辑时钟（HLC）与软删除墓碑，可直接支持零知识端到端加密同步。
 
----
+## 功能概览
 
-## 🚀 核心特性
+| 能力模块 | 核心实现 |
+| :--- | :--- |
+| **多格式采集** | 支持纯文本、HTML、RTF、图片、文件路径、链接及色值采集，自动记录来源应用。 |
+| **两段式管线** | 同步热路径完成隐私过滤、自写回环抑制、BLAKE3 去重与落盘；后台 Worker 异步生成缩略图与 OCR 索引。 |
+| **混合存储** | 嵌入式 SQLite（WAL 模式）存储元数据与索引；图片与富文本进入 BLAKE3 两级分片 CAS 对象存储，支持引用 GC。 |
+| **多语言检索** | 写入同事务生成 ASCII 词元、CJK 单双字与滑动窗口拼音/首字母至 SQLite FTS5，支持单字中文、拼音、首字母与备注毫秒检索。 |
+| **智能动作** | 内置 `ClipboardAction` 管线：JSON 格式化/压缩、追踪链接参数清洗、敏感 Token/邮箱脱敏、Base64 编解码、纯文本提取、OCR 提取。 |
+| **隐私防护** | 自动识别 macOS `ConcealedType`/`TransientType` 与 Windows 隐私剪贴板格式，内置主流密码管理器忽略规则与大小阈值限制。 |
+| **加密备份与同步** | `.ecopastebak` 加密归档与目录 E2EE 同步均采用 Argon2id + XChaCha20-Poly1305，密钥释放自动清零，基于 HLC 实现 LWW 确定性收敛。 |
 
-### 采集、存储与性能
-- **多格式无损采集**：支持纯文本、HTML、RTF、图片、文件路径、链接（自动识别）及十六进制颜色值，自动记录来源应用信息。
-- **两段式异步采集管线**：
-  - **同步热路径（< 10ms）**：零开销剪贴板变更计数检测 → 隐私/密码管理器拦截 → 回环写抑制 → BLAKE3 指纹去重 → CAS 对象卸载 → SQLite WAL 提交 → 单向事件广播。
-  - **后台异步加工队列**：独立 Worker 异步生成 ≤ 320px 缩略图、触发原生 OCR 提取并刷新索引、按保留策略自动清理历史（自动保护置顶与收藏条目）。
-- **SQLite WAL + BLAKE3 内容寻址存储（CAS）**：结构化元数据与索引存入嵌入式 SQLite（WAL 模式），图片与大富文本按 `BLAKE3` 哈希两级目录分片落盘（`cas/aa/bb/<hash>`），天然全局去重、原子写入并支持引用计数垃圾回收（CAS GC）。
+## 系统架构
 
-### 极速多语言检索（告别 `LIKE` 全表扫描）
-- **自研多语言分词与拼音扩展**：Rust 侧在写入同一事务内生成 **ASCII 词元 + CJK 单字/双字 Bigram + 滑动窗口汉语全拼与首字母**，统一进入 SQLite FTS5 `unicode61` 倒排索引。
-- **全场景毫秒命中**：无论是 **单个汉字**（如 `剪`）、**两字短词**（`剪贴`）、**句中拼音全拼**（`jiantieban`）、**拼音首字母**（`jtb`）、**英文前缀**、**备注内容**、**来源应用名** 还是 **图片 OCR 文本**，全部走 FTS5 倒排检索，支持按内容类型与收藏状态组合过滤。
+```mermaid
+flowchart TB
+    subgraph UI["原生 UI 外壳层（无 WebView，零业务逻辑）"]
+        direction LR
+        MacUI["macOS 客户端<br/>SwiftUI + AppKit NSPanel"]
+        WinUI["Windows 客户端<br/>WinUI 3 + Mica (.NET 8)"]
+    end
 
-### 开发者与效率工作流（Transform Actions）
-内置可扩展的 `ClipboardAction` 动作管线，根据当前选中条目自动匹配可用转换操作：
-- **JSON 格式化 / 压缩**：自动识别合法 JSON，一键美化缩进或压缩单行。
-- **追踪链接清洗**：自动剔除 `utm_*`、`fbclid`、`gclid`、`spm`、`igshid` 等营销追踪参数。
-- **敏感信息脱敏**：一键将 `Bearer` Token、`sk-*`、`ghp_*` API Key 及邮箱地址替换为脱敏占位符，方便安全分享日志与片段。
-- **Base64 编解码 / 纯文本清洗 / OCR 文字一键复制**。
+    subgraph FFI["双出口 FFI 边界 (crates/core-ffi)"]
+        direction LR
+        UniFFI["UniFFI 绑定<br/>静态链接 libecopaste_ffi.a"]
+        CABI["Panic-safe C ABI<br/>EcoPaste.Core P/Invoke"]
+    end
 
-### 隐私保护、加密备份与 E2EE 同步
-- **操作系统级隐私防线**：
-  - macOS 自动识别 `org.nspasteboard.ConcealedType` / `TransientType` / `AutoGeneratedType` 与 1Password 等密码管理器标记；
-  - Windows 自动识别 `ExcludeClipboardContentFromMonitorProcessing` / `Clipboard Viewer Ignore` 隐私格式；
-  - 默认内置常见密码管理器进程/Bundle ID 忽略列表，并支持单条大小阈值保护。
-- **高强度加密备份（`.ecopastebak`）**：采用 **Argon2id 密钥派生 + XChaCha20-Poly1305 认证加密** 打包清单与全部关联 CAS 对象，导入时逐一校验 BLAKE3 完整性，密钥释放时自动 `Zeroize` 清零内存。
-- **零知识端到端加密目录同步**：基于 HLC 混合逻辑时钟实现确定性 LWW（Last-Write-Wins）多端收敛，客户端加密变更封包与 CAS 对象后可直接通过 iCloud Drive / Syncthing / Dropbox / OneDrive 同步目录安全同步。
+    subgraph Core["Rust 核心引擎 (Cargo Workspace)"]
+        direction TB
+        Engine["core-engine · ClipboardEngine 应用门面与事件总线"]
+        subgraph Services["核心领域服务"]
+            direction LR
+            Pipeline["core-pipeline<br/>采集 / 隐私 / 异步缩略图"]
+            Storage["core-storage<br/>SQLite WAL + CAS + 加密备份"]
+            Search["core-search<br/>CJK + 拼音 FTS5 分析器"]
+            Actions["core-actions<br/>Transform 动作注册表"]
+            Sync["core-sync<br/>HLC LWW + E2EE 同步"]
+        end
+        Model["core-model · 领域模型 / ULID / HLC / 事件与错误定义"]
+    end
 
----
+    subgraph Platform["操作系统抽象层 (platform-api Trait)"]
+        direction LR
+        PMac["platform-macos<br/>NSPasteboard / NSWorkspace / CGEvent"]
+        PWin["platform-windows<br/>windows-rs Win32 / SendInput"]
+        PLinux["platform-linux<br/>clipboard-rs / 无头回退"]
+    end
 
-## 🏛 技术架构
-
-```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│                 1. 平台原生 UI 外壳（零业务逻辑，无 WebView）               │
-│   macOS: SwiftUI + AppKit NSPanel (毛玻璃)  │  Windows: WinUI 3 (Mica)   │
-├──────────────────────────────▲───────────────────────────▲───────────────┤
-│  2. 双出口 FFI 契约边界 (core-ffi)                                         │
-│     UniFFI (Swift 静态链接 libecopaste_ffi.a) │ Panic-safe C ABI (.NET 8)  │
-├──────────────────────────────▼───────────────────────────▼───────────────┤
-│  3. Rust 核心引擎 (Cargo Workspace · 纯跨平台业务内核)                      │
-│     ├── core-engine    应用门面 (ClipboardEngine) + Command / EventBus    │
-│     ├── core-pipeline  两段式异步采集 + 隐私过滤 + 回环抑制 + 缩略图/OCR    │
-│     ├── core-storage   SQLite (WAL) + BLAKE3 CAS + Argon2/XChaCha20 备份  │
-│     ├── core-search    CJK Unigram/Bigram + 滑动窗口拼音 FTS5 分析器       │
-│     ├── core-actions   可扩展 Action / Transform 工作流注册表              │
-│     ├── core-sync      HLC 逻辑时钟 + LWW 合并 + 零知识 E2EE 增量同步      │
-│     └── core-model     ULID / HLC / 领域模型 / 单向事件流 / 统一错误类型   │
-├──────────────────────────────────────▲───────────────────────────────────┤
-│  4. 操作系统抽象层 (platform-api Trait 边界 + 各系统原生实现)               │
-│     ├── platform-macos   (NSPasteboard / NSWorkspace / CGEvent Cmd+V)    │
-│     ├── platform-windows (windows-rs Win32 隐私格式 / 进程 / SendInput)   │
-│     └── platform-linux   (clipboard-rs，无头 CI 环境安全回退)              │
-└──────────────────────────────────────────────────────────────────────────┘
+    MacUI --> UniFFI
+    WinUI --> CABI
+    UniFFI --> Engine
+    CABI --> Engine
+    Engine --> Pipeline & Storage & Search & Actions & Sync
+    Pipeline & Storage & Search & Actions & Sync --> Model
+    Engine --> PMac & PWin & PLinux
 ```
 
-更详尽的架构设计、数据模型、同步协议与安全边界说明，请参阅 [架构设计文档](./docs/ARCHITECTURE.md)。
+更多关于数据流、FTS5 检索分词策略、HLC 冲突收敛与安全边界的说明，请参阅 [架构设计文档](./docs/ARCHITECTURE.md)。
 
----
+## 快捷键
 
-## ⌨️ 键盘流快捷操作
-
-| 操作 | macOS 快捷键 | Windows 快捷键 | 说明 |
+| 操作 | macOS | Windows | 说明 |
 | :--- | :--- | :--- | :--- |
-| 唤起 / 隐藏主面板 | `⌥ Option + V` | `Alt + V` | 全局快捷键，非激活置顶浮窗 |
-| 上下切换条目 | `↑` / `↓` | `↑` / `↓` | 实时联动右侧详情与智能动作栏 |
-| 直接粘贴 | `Return` / 双击 | `Enter` / 双击 | 写回系统剪贴板并自动触发原应用粘贴 |
-| 纯文本粘贴 | `⇧ Shift + Return` | `Shift + Enter` | 剥离富文本格式，仅以纯文本粘贴 |
-| 关闭面板 | `Esc` | `Esc` | 立即隐藏面板，焦点无感返回原应用 |
+| 唤起 / 隐藏面板 | `Option + V` | `Alt + V` | 全局快捷键，非激活置顶浮窗 |
+| 切换选中项 | `↑` / `↓` | `↑` / `↓` | 同步更新预览面板与可用动作 |
+| 粘贴 | `Return` 或双击 | `Enter` 或双击 | 写回剪贴板并向原应用触发粘贴 |
+| 纯文本粘贴 | `Shift + Return` | `Shift + Enter` | 去除富文本格式后粘贴 |
+| 关闭面板 | `Esc` | `Esc` | 隐藏窗口并还原焦点 |
 
----
+## 模块结构
 
-## 📦 目录结构
+| 路径 | 说明 |
+| :--- | :--- |
+| `crates/core-model` | 领域模型、ULID、混合逻辑时钟（HLC）、配置与单向事件定义 |
+| `crates/core-search` | ASCII + CJK 单双字 + 滑动窗口拼音/首字母 FTS5 分词与查询构建 |
+| `crates/core-storage` | SQLite WAL 仓储、BLAKE3 分片 CAS 对象存储、Argon2id/XChaCha20 加密备份 |
+| `crates/core-pipeline` | 隐私过滤、自写回环抑制、去重提权、后台异步缩略图与 OCR Worker |
+| `crates/core-actions` | 可扩展 `ClipboardAction` 转换动作管线 |
+| `crates/core-sync` | 零知识 E2EE 增量同步引擎与目录同步适配器 |
+| `crates/core-engine` | 统一应用门面 `ClipboardEngine` 与剪贴板监听调度 |
+| `crates/core-ffi` | UniFFI（Swift）与 C ABI（.NET）双出口桥接层及 `uniffi-bindgen` |
+| `crates/platform-*` | 平台 Trait 定义与 macOS / Windows / Linux 原生系统适配 |
+| `apps/macos` | macOS 原生客户端（SwiftPM、SwiftUI、AppKit `NSPanel`、Carbon 全局热键） |
+| `apps/windows` | Windows 原生客户端（.NET 8 `EcoPaste.Core`、xUnit 跨语言集成测试、`EcoPaste.WinUI`） |
 
-```text
-.
-├── crates/                     # Rust 核心引擎 Workspace（12 个 crate）
-│   ├── core-model/             # 领域模型、ULID、HLC、Settings、EngineEvent
-│   ├── core-search/            # CJK 单双字 + 滑动窗口拼音全拼/首字母 FTS5 分析器
-│   ├── core-storage/           # SQLite WAL + BLAKE3 CAS 对象存储 + 加密备份
-│   ├── core-actions/           # Action / Transform 转换管线
-│   ├── core-sync/              # HLC LWW + E2EE 增量同步与目录适配器
-│   ├── core-pipeline/          # 异步采集、隐私拦截、回环抑制、缩略图/OCR Worker
-│   ├── core-engine/            # 统一应用门面 ClipboardEngine
-│   ├── core-ffi/               # 双出口 FFI（UniFFI Swift + C ABI .NET）及 bindgen
-│   ├── platform-api/           # 平台能力 Trait 与确定性 MockPlatform
-│   ├── platform-macos/         # macOS AppKit / CoreGraphics 原生适配
-│   ├── platform-windows/       # Windows Win32 (windows-rs) 原生适配
-│   └── platform-linux/         # Linux 剪贴板适配与无头回退
-├── apps/
-│   ├── macos/                  # macOS 原生客户端（SwiftPM + SwiftUI + AppKit NSPanel）
-│   └── windows/                # Windows 原生客户端（.NET 8 EcoPaste.Core + xUnit + WinUI 3）
-├── scripts/                    # UniFFI 绑定生成与本地全量检查脚本
-├── docs/                       # 架构设计文档
-└── .github/workflows/ci.yml    # Linux / macOS / Windows 三端真机 CI
-```
-
----
-
-## 🛠 本地开发与构建
+## 开发与构建
 
 ### 环境要求
-- **通用**：Rust 稳定版（已通过 `rust-toolchain.toml` 自动配置 `rustfmt` / `clippy`）
-- **macOS 客户端**：macOS 14+ 与 Xcode 15+（Swift 5.9+）
-- **Windows 客户端**：Windows 10/11 (x64)、.NET 8 SDK 与 Visual Studio 2022（含 Windows App SDK / MSBuild）
 
-### 1. 一键本地验证（Rust + UniFFI + .NET 跨语言联调）
+- **通用**：Rust 稳定版工具链（通过 `rust-toolchain.toml` 自动配置 `rustfmt` 与 `clippy`）
+- **macOS**：macOS 14+、Xcode 15+（Swift 5.9+）
+- **Windows**：Windows 10/11 (x64)、.NET 8 SDK、Visual Studio 2022（含 MSBuild 与 Windows App SDK）
+
+### 本地全量验证（Linux / macOS）
+
+运行 Clippy（零警告检查）、Rust 单元测试、Swift UniFFI 绑定生成及 `.NET 8 <-> Rust FFI` 跨语言集成测试：
 
 ```bash
 bash scripts/verify-all.sh
 ```
 
-该脚本会依次完成：
-1. `cargo clippy --workspace --all-targets -- -D warnings`（零警告静态检查）
-2. `cargo test --workspace`（全套 Rust 核心与 FFI 单元测试）
-3. 构建 `ecopaste-ffi` 并通过 `uniffi-bindgen` 生成最新 Swift 绑定与 `module.modulemap`
-4. 加载本地编译出的 `ecopaste_ffi` 动态库，运行 `.NET 8 xUnit` 全链路跨语言集成测试
-
-### 2. 构建 macOS 原生 `.app` 应用包（在 macOS 上）
+### 构建 macOS 原生应用（`.app`）
 
 ```bash
 bash apps/macos/Scripts/build-macos.sh release
 ```
 
-构建完成后将在 `apps/macos/build/EcoPaste.app` 生成独立、静态链接 Rust 内核的原生应用包。
+构建产物位于 `apps/macos/build/EcoPaste.app`。
 
-### 3. 构建 Windows 原生 WinUI 3 应用（在 Windows 上）
+### 构建 Windows 原生应用（WinUI 3）
 
 ```powershell
-# 1. 编译 Rust Release FFI 动态库
 cargo build -p ecopaste-ffi --release --lib
 
-# 2. 运行 .NET 8 <-> ecopaste_ffi.dll 集成测试
 $env:ECOPASTE_FFI_LIB_PATH = "$PWD\target\release\ecopaste_ffi.dll"
 dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj
 
-# 3. 使用 Visual Studio MSBuild 构建 Unpackaged WinUI 3 应用
 msbuild apps/windows/EcoPaste.WinUI/EcoPaste.WinUI.csproj `
   /restore `
   /p:Configuration=Release `
@@ -177,19 +155,15 @@ msbuild apps/windows/EcoPaste.WinUI/EcoPaste.WinUI.csproj `
   /p:RuntimeIdentifier=win-x64
 ```
 
----
+## 后续计划
 
-## 🗺 后续规划
+- [ ] 接入原生 OCR（macOS Apple Vision / Windows `Windows.Media.Ocr`）
+- [ ] 支持原生文件与图片拖出（Native Drag Out）
+- [ ] 新增 WebDAV / S3 端到端加密同步适配器
+- [ ] 支持自定义 Action 插件扩展（WASM / 脚本）
+- [ ] 探索 Linux 原生桌面壳实现
 
-- [ ] macOS 接入原生 Apple Vision OCR，Windows 接入 `Windows.Media.Ocr`
-- [ ] macOS / Windows 原生文件与图片拖出（Native Drag Out）
-- [ ] WebDAV / S3 端到端加密同步适配器
-- [ ] WASM / 脚本化自定义 Action 插件支持
-- [ ] Linux 桌面端原生壳（GPUI / GTK4）
+## 致谢与协议
 
----
-
-## 🙏 致谢与开源协议
-
-- 致谢原项目 [EcoPasteHub/EcoPaste](https://github.com/EcoPasteHub/EcoPaste) 提供的优秀剪贴板产品设计与体验灵感。
-- 本项目基于 [Apache License 2.0](./LICENSE) 开源协议发布。
+- 产品理念致谢 [EcoPasteHub/EcoPaste](https://github.com/EcoPasteHub/EcoPaste)。
+- 本项目基于 [Apache License 2.0](./LICENSE) 开源。
