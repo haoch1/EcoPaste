@@ -1,0 +1,201 @@
+name: Release (构建双端安装包并发布)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的版本号标签（例如 v2.0.0-alpha.1）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: 解析发布版本
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: 打包 macOS 安装镜像 (.dmg)
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 运行 macOS Rust 核心测试
+        run: cargo test --workspace
+
+      - name: 编译并打包 macOS DMG 安装镜像
+        run: bash apps/macos/Scripts/package-dmg.sh "${{ needs.meta.outputs.version }}"
+
+      - name: 上传 macOS 安装包至临时产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: apps/macos/build/dist/*.dmg
+
+  build-windows:
+    name: 打包 Windows 安装器 (.exe) 与便携包 (.zip)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: 编译 Release ecopaste_ffi.dll
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: cargo build -p ecopaste-ffi --release --lib
+
+      - name: 运行 Windows .NET 8 <-> Rust FFI 集成测试
+        shell: pwsh
+        run: |
+          $env:ECOPASTE_FFI_LIB_PATH = "$PWD\target\release\ecopaste_ffi.dll"
+          dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj --verbosity normal
+
+      - name: 编译 Release WinUI 3 应用 (x64)
+        shell: pwsh
+        run: |
+          msbuild apps/windows/EcoPaste.WinUI/EcoPaste.WinUI.csproj `
+            /restore `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:RuntimeIdentifier=win-x64
+
+      - name: 打包 Windows 便携版 (.zip) 与 Inno Setup 安装包 (.exe)
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.meta.outputs.version }}"
+          $srcDir = (Resolve-Path "apps\windows\EcoPaste.WinUI\bin\x64\Release\net8.0-windows10.0.19041.0\win-x64").Path
+          $distDir = Join-Path $PWD "apps\windows\dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          $zipPath = Join-Path $distDir "EcoPaste-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "$srcDir\*" -DestinationPath $zipPath -Force
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found on runner"
+          }
+
+          & $iscc `
+            "/DMyAppVersion=$ver" `
+            "/DSourceDir=$srcDir" `
+            "/DOutputDir=$distDir" `
+            "apps\windows\installer\EcoPaste.iss"
+
+          Get-ChildItem $distDir
+
+      - name: 上传 Windows 安装包至临时产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            apps/windows/dist/*.exe
+            apps/windows/dist/*.zip
+
+  publish-release:
+    name: 发布 GitHub Release
+    needs: [meta, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 生成 SHA256SUMS.txt 校验文件
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 生成中文发布说明并发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## EcoPaste ${TAG}
+
+          基于 **Rust 核心引擎 + macOS SwiftUI/AppKit & Windows WinUI 3** 全原生架构构建的跨平台本地优先剪贴板管理工具。
+
+          ### 下载说明
+          - **macOS (Apple Silicon / arm64)**：下载 \`EcoPaste-${VERSION}-macos-arm64.dmg\`，打开后将 \`EcoPaste.app\` 拖入 \`Applications\` 目录即可运行。
+            > 注：当前预发布版使用本地自签名（ad-hoc），首次打开若提示「无法验证开发者」，请右键点击应用选择「打开」或在「系统设置 → 隐私与安全性」中允许。
+          - **Windows (x64)**：
+            - 安装版：下载 \`EcoPaste-${VERSION}-windows-x64-setup.exe\` 双击安装；
+            - 便携版：下载 \`EcoPaste-${VERSION}-windows-x64-portable.zip\` 解压后运行 \`EcoPaste.WinUI.exe\`。
+          - **完整性校验**：下载 \`SHA256SUMS.txt\` 核对文件哈希。
+
+          ### 核心特性
+          - 零 WebView 原生界面（macOS 非激活毛玻璃 \`NSPanel\` / Windows \`Mica\` 材质）
+          - SQLite WAL + BLAKE3 内容寻址存储（CAS）与自动去重
+          - 单字中文、句中拼音与拼音首字母毫秒级 FTS5 检索
+          - 内置 JSON 格式化/压缩、追踪链接清洗、敏感信息脱敏、Base64 编解码等智能动作
+          - Argon2id + XChaCha20-Poly1305 加密备份（\`.ecopastebak\`）与 HLC 零知识目录 E2EE 同步
+          EOF
+
+          EXTRA_FLAGS=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --notes-file release-notes.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" dist/* \
+              --repo "${{ github.repository }}" \
+              --title "EcoPaste ${TAG}" \
+              --notes-file release-notes.md \
+              "${EXTRA_FLAGS[@]}"
+          fi

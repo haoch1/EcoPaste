@@ -18,6 +18,7 @@ apps/macos/Sources/ecopaste_ffiFFI/include/module.modulemap
 # .NET / Windows
 apps/windows/**/bin/
 apps/windows/**/obj/
+apps/windows/dist/
 .vs/
 *.user
 *.suo

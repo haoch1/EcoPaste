@@ -9,6 +9,7 @@
 <br />
 
 [![CI](https://img.shields.io/github/actions/workflow/status/haoch1/EcoPaste/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/haoch1/EcoPaste?include_prereleases&style=flat-square&label=Release)](https://github.com/haoch1/EcoPaste/releases)
 ![Rust](https://img.shields.io/badge/Rust-Workspace-000000?style=flat-square&logo=rust&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-WinUI_3-0078D4?style=flat-square&logo=windows&logoColor=white)
@@ -16,7 +17,7 @@
 
 <br />
 
-[功能概览](#功能概览) · [系统架构](#系统架构) · [快捷键](#快捷键) · [开发与构建](#开发与构建) · [架构文档](./docs/ARCHITECTURE.md)
+[下载安装](#下载安装) · [功能概览](#功能概览) · [系统架构](#系统架构) · [快捷键](#快捷键) · [开发与构建](#开发与构建) · [架构文档](./docs/ARCHITECTURE.md)
 
 </div>
 
@@ -29,6 +30,18 @@ EcoPaste 是一个开源桌面剪贴板管理工具。本项目参考 [EcoPasteH
 - **无 WebView 开销**：macOS 端基于 SwiftUI 与 AppKit 原生非激活 `NSPanel`，Windows 端基于 WinUI 3 与 Mica 材质，常驻内存低、唤起迅速且不打断前台应用焦点。
 - **核心逻辑全量下沉 Rust**：采集管线、SQLite 持久化、内容寻址存储、多语言检索、转换动作、加密备份与端到端同步均在独立 Cargo Workspace 中实现，双端 UI 仅负责视图渲染与事件订阅。
 - **本地优先、同步就绪**：默认全部数据留存本地，底层数据模型内置 ULID、混合逻辑时钟（HLC）与软删除墓碑，可直接支持零知识端到端加密同步。
+
+## 下载安装
+
+前往 [GitHub Releases](https://github.com/haoch1/EcoPaste/releases) 下载对应平台的安装包：
+
+| 平台 | 文件 | 说明 |
+| :--- | :--- | :--- |
+| **macOS (Apple Silicon)** | `EcoPaste-<version>-macos-arm64.dmg` | 打开镜像后将 `EcoPaste.app` 拖入 `Applications` 即可使用 |
+| **Windows (x64 安装版)** | `EcoPaste-<version>-windows-x64-setup.exe` | 标准安装向导，支持开始菜单与桌面快捷方式 |
+| **Windows (x64 便携版)** | `EcoPaste-<version>-windows-x64-portable.zip` | 免安装，解压后直接运行 `EcoPaste.WinUI.exe` |
+
+> 发布新版本时，只需推送 `v*` 标签（如 `git tag v2.0.0 && git push origin v2.0.0`）或在 Actions 页面手动运行 Release 工作流，即可自动构建双端安装包并发布。
 
 ## 功能概览
 
