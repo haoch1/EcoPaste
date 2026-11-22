@@ -138,10 +138,10 @@ mod imp {
     fn load_embedded_icon(size: i32) -> Option<HICON> {
         unsafe {
             let module = GetModuleHandleW(PCWSTR::null()).ok()?;
-            // winresource compiles the first icon at ordinal resource ID 1.
+            // winresource compiles the first icon at ordinal resource ID 1 (MAKEINTRESOURCEW(1)).
             let handle = LoadImageW(
                 HINSTANCE(module.0),
-                PCWSTR(1usize as *const u16),
+                PCWSTR(std::ptr::without_provenance(1)),
                 IMAGE_ICON,
                 size,
                 size,

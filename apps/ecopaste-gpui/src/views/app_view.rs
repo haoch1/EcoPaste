@@ -149,13 +149,13 @@ impl EcoPasteView {
                     this.keyword = val.clone();
                     this.refresh(cx);
                 }
-                TextInputEvent::Submitted(_) => {
+                TextInputEvent::Submitted => {
                     this.paste_selected(this.settings.general.paste_as_plain_text_default, cx);
                 }
             }),
         );
         subscriptions.push(cx.subscribe(&note_input, |this, _, event, cx| {
-            if let TextInputEvent::Submitted(_) = event {
+            if let TextInputEvent::Submitted = event {
                 this.save_note(cx);
             }
         }));

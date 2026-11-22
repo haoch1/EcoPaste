@@ -52,7 +52,7 @@ pub fn bind_input_keys(cx: &mut App) {
 #[derive(Debug, Clone)]
 pub enum TextInputEvent {
     Changed(String),
-    Submitted(String),
+    Submitted,
 }
 
 pub struct TextInput {
@@ -206,7 +206,7 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &InputSubmit, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(TextInputEvent::Submitted(self.content.to_string()));
+        cx.emit(TextInputEvent::Submitted);
     }
 
     fn paste(&mut self, _: &InputPaste, window: &mut Window, cx: &mut Context<Self>) {
