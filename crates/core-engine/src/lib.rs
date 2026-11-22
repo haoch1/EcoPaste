@@ -504,17 +504,13 @@ impl Drop for ClipboardEngine {
 }
 
 fn default_platform_services() -> PlatformServices {
-    #[cfg(target_os = "macos")]
-    {
-        ecopaste_platform_macos::MacOsPlatform::build_services()
-    }
     #[cfg(target_os = "windows")]
     {
         ecopaste_platform_windows::WindowsPlatform::build_services()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     {
-        ecopaste_platform_linux::LinuxPlatform::build_services()
+        ecopaste_platform_api::MockPlatform::new().into_services()
     }
 }
 

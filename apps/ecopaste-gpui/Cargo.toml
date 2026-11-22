@@ -1,0 +1,38 @@
+[package]
+name = "ecopaste-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "EcoPaste"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+ecopaste-core-actions.workspace = true
+ecopaste-core-engine.workspace = true
+ecopaste-core-model.workspace = true
+parking_lot.workspace = true
+raw-window-handle.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation = "1.12"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { version = "0.2.2", default-features = false }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["x11"] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"

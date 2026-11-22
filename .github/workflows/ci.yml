@@ -1,4 +1,4 @@
-name: CI (按路径快速校验)
+name: CI (Windows 原生 Rust + GPUI 快速校验)
 
 on:
   push:
@@ -21,44 +21,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  changes:
-    name: 检测改动范围
-    runs-on: ubuntu-latest
-    outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      macos: ${{ steps.filter.outputs.macos }}
-      windows: ${{ steps.filter.outputs.windows }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            rust:
-              - 'crates/**'
-              - 'Cargo.toml'
-              - 'rust-toolchain.toml'
-              - 'scripts/**'
-              - '.github/workflows/ci.yml'
-            macos:
-              - 'apps/macos/**'
-              - 'crates/**'
-              - 'Cargo.toml'
-              - 'scripts/generate-swift-bindings.sh'
-              - '.github/workflows/ci.yml'
-            windows:
-              - 'apps/windows/**'
-              - 'crates/**'
-              - 'Cargo.toml'
-              - '.github/workflows/ci.yml'
-
-  rust-and-dotnet-linux:
-    name: Linux (Rust 校验 + UniFFI + .NET FFI 测试)
-    needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.windows == 'true' }}
-    runs-on: ubuntu-latest
+  windows-ci:
+    name: Windows (格式 + Clippy + 单测 + GPUI 编译校验)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -68,84 +33,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
-
-      - name: 检查 Rust 格式
+      - name: 检查 Rust 代码格式
         run: cargo fmt --all -- --check
 
       - name: Clippy 静态检查（零警告）
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: 运行 Rust 核心单元测试
-        run: cargo test --workspace
+      - name: 运行核心引擎单元测试
+        run: cargo test --workspace --exclude ecopaste-gpui
 
-      - name: 构建 FFI 动态库并生成 Swift UniFFI 绑定
-        run: bash scripts/generate-swift-bindings.sh debug
-
-      - name: 运行 .NET 8 <-> Rust FFI 跨语言集成测试
-        env:
-          ECOPASTE_FFI_LIB_PATH: ${{ github.workspace }}/target/debug/libecopaste_ffi.so
-        run: dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj --verbosity normal
-
-  macos-native:
-    name: macOS Native (SwiftUI/AppKit Debug 快速验证)
-    needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: macOS Clippy 检查（含 platform-macos）
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: 构建 macOS 原生应用（Debug 快速校验）
-        run: bash apps/macos/Scripts/build-macos.sh debug
-
-  windows-native:
-    name: Windows Native (WinUI 3 Debug 快速验证)
-    needs: changes
-    if: ${{ needs.changes.outputs.windows == 'true' }}
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
-
-      - uses: microsoft/setup-msbuild@v2
-
-      - name: Windows Clippy 检查（含 platform-windows）
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: 编译 Debug ecopaste_ffi.dll
-        run: cargo build -p ecopaste-ffi --lib
-
-      - name: 运行 .NET 8 <-> Rust FFI 集成测试
-        shell: pwsh
-        run: |
-          $env:ECOPASTE_FFI_LIB_PATH = "$PWD\target\debug\ecopaste_ffi.dll"
-          dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj --verbosity normal
-
-      - name: 编译 WinUI 3 应用（Debug x64 快速校验）
-        shell: pwsh
-        run: |
-          msbuild apps/windows/EcoPaste.WinUI/EcoPaste.WinUI.csproj `
-            /restore `
-            /p:Configuration=Debug `
-            /p:Platform=x64 `
-            /p:RuntimeIdentifier=win-x64
+      - name: 校验 GPUI Windows 原生应用编译
+        run: cargo build -p ecopaste-gpui

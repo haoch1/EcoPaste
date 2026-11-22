@@ -311,8 +311,10 @@ impl ClipboardAction for RedactSecretsAction {
         static EMAIL_RE: OnceLock<Regex> = OnceLock::new();
 
         let token_re = TOKEN_RE.get_or_init(|| {
-            Regex::new(r"(?i)(Bearer\s+[A-Za-z0-9._\-]+|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,})")
-                .expect("valid token regex")
+            Regex::new(
+                r"(?i)(Bearer[ \t]+[A-Za-z0-9._\-]+|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,})",
+            )
+            .expect("valid token regex")
         });
         let email_re = EMAIL_RE.get_or_init(|| {
             Regex::new(r"([A-Za-z0-9._%+\-]{1,64})@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})")
