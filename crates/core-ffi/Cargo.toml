@@ -1,0 +1,32 @@
+[package]
+name = "ecopaste-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ecopaste_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+
+[dependencies]
+ecopaste-core-actions.workspace = true
+ecopaste-core-engine.workspace = true
+ecopaste-core-model.workspace = true
+ecopaste-core-pipeline.workspace = true
+ecopaste-core-storage.workspace = true
+ecopaste-core-sync.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

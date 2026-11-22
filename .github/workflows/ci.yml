@@ -1,0 +1,115 @@
+name: CI (Rust Core + macOS Native + Windows WinUI 3)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-and-dotnet-linux:
+    name: Linux (Rust Core + UniFFI + .NET Core FFI Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build FFI library and verify Swift UniFFI binding generation
+        run: bash scripts/generate-swift-bindings.sh debug
+
+      - name: Run .NET 8 <-> Rust FFI cross-language integration tests
+        env:
+          ECOPASTE_FFI_LIB_PATH: ${{ github.workspace }}/target/debug/libecopaste_ffi.so
+        run: dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj --verbosity normal
+
+  macos-native:
+    name: macOS Native (Rust Core + UniFFI + SwiftUI/AppKit NSPanel)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy on macOS (including platform-macos)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust workspace tests on macOS
+        run: cargo test --workspace
+
+      - name: Build native macOS SwiftUI/AppKit app bundle
+        run: bash apps/macos/Scripts/build-macos.sh release
+
+      - name: Upload macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcoPaste-macOS-app
+          path: apps/macos/build/EcoPaste.app
+
+  windows-native:
+    name: Windows Native (Rust Core + .NET FFI Tests + WinUI 3)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Clippy on Windows (including platform-windows)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust workspace tests on Windows
+        run: cargo test --workspace
+
+      - name: Build release ecopaste_ffi.dll
+        run: cargo build -p ecopaste-ffi --release --lib
+
+      - name: Run .NET 8 <-> Rust FFI integration tests on Windows
+        shell: pwsh
+        run: |
+          $env:ECOPASTE_FFI_LIB_PATH = "$PWD\target\release\ecopaste_ffi.dll"
+          dotnet test apps/windows/EcoPaste.Core.Tests/EcoPaste.Core.Tests.csproj --verbosity normal
+
+      - name: Build native WinUI 3 application (x64)
+        shell: pwsh
+        run: |
+          dotnet build apps/windows/EcoPaste.WinUI/EcoPaste.WinUI.csproj `
+            -c Release `
+            -p:Platform=x64 `
+            -p:RuntimeIdentifier=win-x64
+
+      - name: Upload Windows WinUI 3 build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcoPaste-Windows-x64
+          path: apps/windows/EcoPaste.WinUI/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/

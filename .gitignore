@@ -1,0 +1,30 @@
+# Rust
+/target
+Cargo.lock
+
+# Swift / macOS
+apps/macos/.build
+apps/macos/.swiftpm
+apps/macos/build
+apps/macos/Sources/EcoPasteMacOS/Bridge/Generated/*.swift
+apps/macos/Sources/ecopaste_ffiFFI/include/*.h
+apps/macos/Sources/ecopaste_ffiFFI/include/module.modulemap
+*.xcodeproj
+*.xcworkspace
+*.dSYM/
+*.app/
+.DS_Store
+
+# .NET / Windows
+apps/windows/**/bin/
+apps/windows/**/obj/
+.vs/
+*.user
+*.suo
+TestResults/
+
+# Local runtime data
+*.db
+*.db-wal
+*.db-shm
+*.ecopastebak
