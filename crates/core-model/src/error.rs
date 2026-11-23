@@ -5,6 +5,12 @@ pub enum CoreError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("the clipboard item has no plain text")]
+    NoPlainText,
+
+    #[error("the clipboard item has no available content")]
+    NoClipboardContent,
+
     #[error("invalid input: {0}")]
     InvalidInput(String),
 

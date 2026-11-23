@@ -178,11 +178,10 @@ mod native {
             .map_err(|e| CoreError::Platform(format!("failed to write Windows clipboard: {e}")))?;
 
         if payload.plain_text_only {
-            if let Some(text) = &payload.plain_text {
-                ctx.set_text(text.clone())
-                    .map_err(|e| CoreError::Platform(e.to_string()))?;
-            }
-            return Ok(());
+            let text = payload.plain_text.as_ref().ok_or(CoreError::NoPlainText)?;
+            return ctx
+                .set_text(text.clone())
+                .map_err(|e| CoreError::Platform(e.to_string()));
         }
 
         if let Some(png) = &payload.image_png_bytes {
@@ -209,11 +208,11 @@ mod native {
         if let Some(rtf) = &payload.rtf {
             contents.push(ClipboardContent::Rtf(rtf.clone()));
         }
-        if !contents.is_empty() {
-            ctx.set(contents)
-                .map_err(|e| CoreError::Platform(e.to_string()))?;
+        if contents.is_empty() {
+            return Err(CoreError::NoClipboardContent);
         }
-        Ok(())
+        ctx.set(contents)
+            .map_err(|e| CoreError::Platform(e.to_string()))
     }
 
     pub fn trigger_paste() -> CoreResult<()> {

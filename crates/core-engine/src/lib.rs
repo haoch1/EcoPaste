@@ -238,47 +238,69 @@ impl ClipboardEngine {
         let item = self
             .store
             .get_item(id)?
+            .filter(|item| item.deleted_at_ms.is_none())
             .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
 
+        let plain_text = item.plain_text.filter(|text| !text.is_empty());
+        if plain_text_only {
+            let text = plain_text.ok_or(CoreError::NoPlainText)?;
+            self.guard.suppress_once(compute_text_content_hash(&text));
+            return self
+                .platform
+                .clipboard
+                .write_clipboard(&OutgoingClipboardWrite {
+                    plain_text: Some(text),
+                    plain_text_only: true,
+                    ..Default::default()
+                });
+        }
+
         let html = match &item.html_blob {
-            Some(b) if !plain_text_only => self
+            Some(b) => self
                 .cas
                 .get(&b.hash)
                 .ok()
-                .and_then(|v| String::from_utf8(v).ok()),
+                .and_then(|v| String::from_utf8(v).ok())
+                .filter(|text| !text.is_empty()),
             _ => None,
         };
         let rtf = match &item.rtf_blob {
-            Some(b) if !plain_text_only => self
+            Some(b) => self
                 .cas
                 .get(&b.hash)
                 .ok()
-                .and_then(|v| String::from_utf8(v).ok()),
+                .and_then(|v| String::from_utf8(v).ok())
+                .filter(|text| !text.is_empty()),
             _ => None,
         };
         let image_png_bytes = match &item.image_blob {
-            Some(b) if !plain_text_only => self.cas.get(&b.hash).ok(),
+            Some(b) => self.cas.get(&b.hash).ok().filter(|bytes| !bytes.is_empty()),
             _ => None,
         };
 
+        if plain_text.is_none()
+            && html.is_none()
+            && rtf.is_none()
+            && image_png_bytes.is_none()
+            && item.file_paths.is_empty()
+        {
+            return Err(CoreError::NoClipboardContent);
+        }
+
         // Suppress echo before writing to OS clipboard.
-        if plain_text_only {
-            if let Some(text) = &item.plain_text {
-                self.guard.suppress_once(compute_text_content_hash(text));
-            }
-        } else if let Some(img) = &image_png_bytes {
+        if let Some(img) = &image_png_bytes {
             self.guard.suppress_once(compute_image_content_hash(img));
         } else {
-            self.guard.suppress_once(item.content_hash.clone());
+            self.guard.suppress_once(item.content_hash);
         }
 
         let write_req = OutgoingClipboardWrite {
-            plain_text: item.plain_text,
+            plain_text,
             html,
             rtf,
             image_png_bytes,
             file_paths: item.file_paths,
-            plain_text_only,
+            plain_text_only: false,
         };
         self.platform.clipboard.write_clipboard(&write_req)
     }
@@ -519,6 +541,85 @@ mod tests {
     use super::*;
     use ecopaste_platform_api::MockPlatform;
     use tempfile::tempdir;
+
+    #[test]
+    fn plain_text_paste_of_file_leaves_the_clipboard_untouched() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(text) = engine.ingest_text("old text", None).unwrap() else {
+            panic!("expected captured text");
+        };
+        engine.copy_item(&text.id, true).unwrap();
+        let previous_write = mock.last_written().unwrap();
+        assert_eq!(previous_write.plain_text.as_deref(), Some("old text"));
+
+        let IngestOutcome::Captured(file) = engine
+            .ingest_payload(IncomingPayload {
+                plain_text: None,
+                file_paths: vec!["example.txt".into()],
+                ..IncomingPayload::text("")
+            })
+            .unwrap()
+        else {
+            panic!("expected captured file");
+        };
+        assert!(matches!(
+            engine.paste_item(&file.id, true),
+            Err(CoreError::NoPlainText)
+        ));
+        assert_eq!(mock.last_written(), Some(previous_write));
+        assert_eq!(mock.paste_count(), 0);
+
+        engine.paste_item(&file.id, false).unwrap();
+        assert_eq!(mock.last_written().unwrap().file_paths, file.file_paths);
+        assert_eq!(mock.paste_count(), 1);
+    }
+
+    #[test]
+    fn paste_of_missing_rich_content_does_not_inject_a_keystroke() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(item) = engine
+            .ingest_payload(IncomingPayload {
+                html: Some("<b>rich text only</b>".into()),
+                ..IncomingPayload::text("")
+            })
+            .unwrap()
+        else {
+            panic!("expected captured HTML");
+        };
+        engine.copy_item(&item.id, false).unwrap();
+        let previous_write = mock.last_written().unwrap();
+        let blob = item.html_blob.unwrap();
+        std::fs::remove_file(engine.blob_path(&blob.hash).unwrap()).unwrap();
+
+        assert!(matches!(
+            engine.paste_item(&item.id, false),
+            Err(CoreError::NoClipboardContent)
+        ));
+        assert_eq!(mock.last_written(), Some(previous_write));
+        assert_eq!(mock.paste_count(), 0);
+    }
+
+    #[test]
+    fn deleted_items_cannot_be_pasted() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(item) = engine.ingest_text("deleted text", None).unwrap() else {
+            panic!("expected captured text");
+        };
+        assert!(engine.delete_item(&item.id).unwrap());
+
+        assert!(matches!(
+            engine.paste_item(&item.id, false),
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(mock.last_written().is_none());
+        assert_eq!(mock.paste_count(), 0);
+    }
 
     #[test]
     fn end_to_end_engine_flow_capture_search_action_paste_backup() {

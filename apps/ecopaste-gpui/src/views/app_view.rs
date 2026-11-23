@@ -4,7 +4,7 @@ use std::time::Duration;
 use ecopaste_core_actions::ActionDescriptor;
 use ecopaste_core_engine::ClipboardEngine;
 use ecopaste_core_model::{
-    ClipboardItem, ClipboardItemSummary, ContentKind, SearchQuery, Settings, StorageStats,
+    ClipboardItem, ClipboardItemSummary, ContentKind, CoreError, SearchQuery, Settings, StorageStats,
 };
 use gpui::{
     actions, div, img, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -78,6 +78,7 @@ pub struct EcoPasteView {
     pub(crate) backup_pass_input: Entity<TextInput>,
     pub(crate) sync_dir_input: Entity<TextInput>,
     pub(crate) sync_pass_input: Entity<TextInput>,
+    paste_in_progress: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -232,6 +233,7 @@ impl EcoPasteView {
             backup_pass_input,
             sync_dir_input,
             sync_pass_input,
+            paste_in_progress: false,
             focus_handle,
             _subscriptions: subscriptions,
         };
@@ -343,26 +345,45 @@ impl EcoPasteView {
     }
 
     pub(crate) fn paste_selected(&mut self, plain_text_only: bool, cx: &mut Context<Self>) {
+        if self.paste_in_progress {
+            return;
+        }
         let Some(item) = self.items.get(self.selected_idx) else {
             return;
         };
         let id = item.id.clone();
         let engine = self.engine.clone();
 
-        // Hide EcoPaste first so Windows returns keyboard focus to the user's previous app,
-        // then write clipboard and inject Ctrl+V.
-        win_native::hide_main_window();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(65));
-            let _ = engine.paste_item(&id, plain_text_only);
-        });
-
-        self.status_toast = if plain_text_only {
-            "已纯文本粘贴".to_string()
-        } else {
-            "已粘贴到原应用".to_string()
-        };
+        self.paste_in_progress = true;
+        self.status_toast = "正在粘贴…".to_string();
         cx.notify();
+
+        // Allow Windows to restore focus before sending Ctrl+V.
+        win_native::hide_main_window();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor();
+            executor.timer(Duration::from_millis(65)).await;
+            let result = executor
+                .spawn(async move { engine.paste_item(&id, plain_text_only) })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.paste_in_progress = false;
+                let failed = result.is_err();
+                view.status_toast = match result {
+                    Ok(()) if plain_text_only => "已纯文本粘贴".to_string(),
+                    Ok(()) => "已粘贴到原应用".to_string(),
+                    Err(CoreError::NoPlainText) => "此记录没有可粘贴的纯文本".to_string(),
+                    Err(CoreError::NoClipboardContent) => "此记录的内容已无法读取".to_string(),
+                    Err(err) => format!("粘贴失败：{err}"),
+                };
+                if failed {
+                    win_native::show_main_window();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn copy_selected(&mut self, plain_text_only: bool, cx: &mut Context<Self>) {
