@@ -608,7 +608,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let mock = MockPlatform::new();
         let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
-        let IngestOutcome::Captured(item) = engine.ingest_text("deleted text", None).unwrap() else {
+        let IngestOutcome::Captured(item) = engine.ingest_text("deleted text", None).unwrap()
+        else {
             panic!("expected captured text");
         };
         assert!(engine.delete_item(&item.id).unwrap());

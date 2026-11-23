@@ -4,7 +4,8 @@ use std::time::Duration;
 use ecopaste_core_actions::ActionDescriptor;
 use ecopaste_core_engine::ClipboardEngine;
 use ecopaste_core_model::{
-    ClipboardItem, ClipboardItemSummary, ContentKind, CoreError, SearchQuery, Settings, StorageStats,
+    ClipboardItem, ClipboardItemSummary, ContentKind, CoreError, SearchQuery, Settings,
+    StorageStats,
 };
 use gpui::{
     actions, div, img, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
