@@ -85,7 +85,7 @@ impl AssetSource for EmbeddedAssets {
 pub(crate) fn load_source_icon(path: &str) -> Option<Arc<Image>> {
     use std::path::{Component, Path, Prefix};
 
-    use image::{codecs::png::PngEncoder, ColorType, ImageEncoder, ImageFormat};
+    use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 
     let path = Path::new(path);
     let Some(Component::Prefix(prefix)) = path.components().next() else {
@@ -104,7 +104,7 @@ pub(crate) fn load_source_icon(path: &str) -> Option<Arc<Image>> {
             ColorType::Rgba8.into(),
         )
         .ok()?;
-    Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+    Some(Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png)))
 }
 
 #[cfg(not(target_os = "windows"))]
