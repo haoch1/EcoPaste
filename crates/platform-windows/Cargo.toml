@@ -10,7 +10,7 @@ ecopaste-platform-api.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-rs.workspace = true
-windows = { version = "0.58", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_DataExchange",
     "Win32_System_Threading",

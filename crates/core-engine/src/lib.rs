@@ -131,11 +131,12 @@ impl ClipboardEngine {
         let platform = self.platform.clone();
         let pipeline = self.pipeline.clone();
         let settings = self.settings.clone();
+        let guard = self.guard.clone();
 
         let handle = self.runtime.spawn(async move {
             let mut last_change_count = platform.clipboard.change_count();
             let mut last_fallback_hash: Option<String> = None;
-            let mut interval = tokio::time::interval(Duration::from_millis(300));
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             while watching.load(Ordering::SeqCst) {
@@ -145,6 +146,11 @@ impl ClipboardEngine {
                     continue;
                 }
                 last_change_count = current_count;
+                if let Some(seq) = current_count {
+                    if guard.consume_change_count(seq) {
+                        continue;
+                    }
+                }
 
                 let p = platform.clone();
                 let read_res =
@@ -238,118 +244,126 @@ impl ClipboardEngine {
         let item = self
             .store
             .get_item(id)?
+            .filter(|item| item.deleted_at_ms.is_none())
             .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
 
+        let plain_text = item.plain_text.filter(|text| !text.is_empty());
+        if plain_text_only {
+            let text = plain_text.ok_or(CoreError::NoPlainText)?;
+            self.guard.suppress_once(compute_text_content_hash(&text));
+            self.platform
+                .clipboard
+                .write_clipboard(&OutgoingClipboardWrite {
+                    plain_text: Some(text),
+                    plain_text_only: true,
+                    ..Default::default()
+                })?;
+            if let Some(seq) = self.platform.clipboard.change_count() {
+                self.guard.suppress_change_count(seq);
+            }
+            return Ok(());
+        }
+
         let html = match &item.html_blob {
-            Some(b) if !plain_text_only => self
+            Some(b) => self
                 .cas
                 .get(&b.hash)
                 .ok()
-                .and_then(|v| String::from_utf8(v).ok()),
+                .and_then(|v| String::from_utf8(v).ok())
+                .filter(|text| !text.is_empty()),
             _ => None,
         };
         let rtf = match &item.rtf_blob {
-            Some(b) if !plain_text_only => self
+            Some(b) => self
                 .cas
                 .get(&b.hash)
                 .ok()
-                .and_then(|v| String::from_utf8(v).ok()),
+                .and_then(|v| String::from_utf8(v).ok())
+                .filter(|text| !text.is_empty()),
             _ => None,
         };
         let image_png_bytes = match &item.image_blob {
-            Some(b) if !plain_text_only => self.cas.get(&b.hash).ok(),
+            Some(b) => self.cas.get(&b.hash).ok().filter(|bytes| !bytes.is_empty()),
             _ => None,
         };
 
+        if plain_text.is_none()
+            && html.is_none()
+            && rtf.is_none()
+            && image_png_bytes.is_none()
+            && item.file_paths.is_empty()
+        {
+            return Err(CoreError::NoClipboardContent);
+        }
+
         // Suppress echo before writing to OS clipboard.
-        if plain_text_only {
-            if let Some(text) = &item.plain_text {
-                self.guard.suppress_once(compute_text_content_hash(text));
-            }
-        } else if let Some(img) = &image_png_bytes {
+        if let Some(img) = &image_png_bytes {
             self.guard.suppress_once(compute_image_content_hash(img));
         } else {
-            self.guard.suppress_once(item.content_hash.clone());
+            self.guard.suppress_once(item.content_hash);
         }
 
         let write_req = OutgoingClipboardWrite {
-            plain_text: item.plain_text,
+            plain_text,
             html,
             rtf,
             image_png_bytes,
             file_paths: item.file_paths,
-            plain_text_only,
+            plain_text_only: false,
         };
-        self.platform.clipboard.write_clipboard(&write_req)
+        self.platform.clipboard.write_clipboard(&write_req)?;
+        if let Some(seq) = self.platform.clipboard.change_count() {
+            self.guard.suppress_change_count(seq);
+        }
+        Ok(())
+    }
+
+    /// Inject an OS-native paste command into the currently focused application.
+    pub fn trigger_paste(&self) -> CoreResult<()> {
+        self.platform.input.trigger_paste()
     }
 
     /// Copy an item to the OS clipboard and inject an OS-native paste command.
     pub fn paste_item(&self, id: &str, plain_text_only: bool) -> CoreResult<()> {
         self.copy_item(id, plain_text_only)?;
-        self.platform.input.trigger_paste()
+        self.trigger_paste()
     }
 
     pub fn toggle_pin(&self, id: &str) -> CoreResult<ClipboardItem> {
-        let mut item = self
-            .store
-            .get_item(id)?
-            .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
-        item.pinned = !item.pinned;
-        item.updated_at_ms = now_ms();
-        item.hlc = self.clock.tick();
-        self.store.upsert_item(&item)?;
-        let _ = self.events.send(EngineEvent::ItemUpdated {
-            item: item.to_summary(),
-        });
-        Ok(item)
+        self.edit_active_item(id, |item| item.pinned = !item.pinned)
     }
 
     pub fn toggle_favorite(&self, id: &str) -> CoreResult<ClipboardItem> {
-        let mut item = self
-            .store
-            .get_item(id)?
-            .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
-        item.favorited = !item.favorited;
-        item.updated_at_ms = now_ms();
-        item.hlc = self.clock.tick();
-        self.store.upsert_item(&item)?;
-        let _ = self.events.send(EngineEvent::ItemUpdated {
-            item: item.to_summary(),
-        });
-        Ok(item)
+        self.edit_active_item(id, |item| item.favorited = !item.favorited)
     }
 
     pub fn update_note(&self, id: &str, note: Option<String>) -> CoreResult<ClipboardItem> {
-        let mut item = self
-            .store
-            .get_item(id)?
-            .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
-        item.note = note.and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        });
-        item.updated_at_ms = now_ms();
-        item.hlc = self.clock.tick();
-        self.store.upsert_item(&item)?;
-        let _ = self.events.send(EngineEvent::ItemUpdated {
-            item: item.to_summary(),
-        });
-        Ok(item)
+        let note = note
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        self.edit_active_item(id, |item| item.note = note)
     }
 
     pub fn assign_group(&self, id: &str, group_id: Option<String>) -> CoreResult<ClipboardItem> {
-        let mut item = self
+        self.edit_active_item(id, |item| item.group_id = group_id)
+    }
+
+    fn edit_active_item(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut ClipboardItem),
+    ) -> CoreResult<ClipboardItem> {
+        let item = self
             .store
-            .get_item(id)?
-            .ok_or_else(|| CoreError::NotFound(format!("clipboard item {id} not found")))?;
-        item.group_id = group_id;
-        item.updated_at_ms = now_ms();
-        item.hlc = self.clock.tick();
-        self.store.upsert_item(&item)?;
+            .update_active_item(id, |item| {
+                edit(item);
+                item.updated_at_ms = now_ms();
+                item.hlc = self.clock.tick();
+                true
+            })?
+            .ok_or_else(|| CoreError::NotFound(format!("active clipboard item {id} not found")))?;
         let _ = self.events.send(EngineEvent::ItemUpdated {
             item: item.to_summary(),
         });
@@ -521,7 +535,87 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn end_to_end_engine_flow_capture_search_action_paste_backup() {
+    fn plain_text_paste_of_file_leaves_the_clipboard_untouched() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(text) = engine.ingest_text("old text", None).unwrap() else {
+            panic!("expected captured text");
+        };
+        engine.copy_item(&text.id, true).unwrap();
+        let previous_write = mock.last_written().unwrap();
+        assert_eq!(previous_write.plain_text.as_deref(), Some("old text"));
+
+        let IngestOutcome::Captured(file) = engine
+            .ingest_payload(IncomingPayload {
+                plain_text: None,
+                file_paths: vec!["example.txt".into()],
+                ..IncomingPayload::text("")
+            })
+            .unwrap()
+        else {
+            panic!("expected captured file");
+        };
+        assert!(matches!(
+            engine.paste_item(&file.id, true),
+            Err(CoreError::NoPlainText)
+        ));
+        assert_eq!(mock.last_written(), Some(previous_write));
+        assert_eq!(mock.paste_count(), 0);
+
+        engine.paste_item(&file.id, false).unwrap();
+        assert_eq!(mock.last_written().unwrap().file_paths, file.file_paths);
+        assert_eq!(mock.paste_count(), 1);
+    }
+
+    #[test]
+    fn paste_of_missing_rich_content_does_not_inject_a_keystroke() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(item) = engine
+            .ingest_payload(IncomingPayload {
+                html: Some("<b>rich text only</b>".into()),
+                ..IncomingPayload::text("")
+            })
+            .unwrap()
+        else {
+            panic!("expected captured HTML");
+        };
+        engine.copy_item(&item.id, false).unwrap();
+        let previous_write = mock.last_written().unwrap();
+        let blob = item.html_blob.unwrap();
+        std::fs::remove_file(engine.blob_path(&blob.hash).unwrap()).unwrap();
+
+        assert!(matches!(
+            engine.paste_item(&item.id, false),
+            Err(CoreError::NoClipboardContent)
+        ));
+        assert_eq!(mock.last_written(), Some(previous_write));
+        assert_eq!(mock.paste_count(), 0);
+    }
+
+    #[test]
+    fn deleted_items_cannot_be_pasted() {
+        let dir = tempdir().unwrap();
+        let mock = MockPlatform::new();
+        let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
+        let IngestOutcome::Captured(item) = engine.ingest_text("deleted text", None).unwrap()
+        else {
+            panic!("expected captured text");
+        };
+        assert!(engine.delete_item(&item.id).unwrap());
+
+        assert!(matches!(
+            engine.paste_item(&item.id, false),
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(mock.last_written().is_none());
+        assert_eq!(mock.paste_count(), 0);
+    }
+
+    #[test]
+    fn capture_search_actions_and_update_metadata() {
         let dir = tempdir().unwrap();
         let mock = MockPlatform::new();
         let engine = ClipboardEngine::open_with_platform(dir.path(), mock.into_services()).unwrap();
@@ -564,10 +658,18 @@ mod tests {
             .update_note(&item.id, Some("核心 JSON 配置".into()))
             .unwrap();
         assert_eq!(noted.note.as_deref(), Some("核心 JSON 配置"));
+        assert!(noted.pinned);
+        let favorite = engine.toggle_favorite(&item.id).unwrap();
+        assert!(favorite.favorited && favorite.pinned);
+        assert_eq!(favorite.note, noted.note);
 
         // Clear history must preserve pinned item.
         let cleared = engine.clear_history().unwrap();
         assert_eq!(cleared, 0);
         assert_eq!(engine.storage_stats().unwrap().active_item_count, 1);
+
+        assert!(engine.delete_item(&item.id).unwrap());
+        assert!(matches!(engine.toggle_pin(&item.id), Err(CoreError::NotFound(_))));
+        assert_eq!(engine.storage_stats().unwrap().active_item_count, 0);
     }
 }

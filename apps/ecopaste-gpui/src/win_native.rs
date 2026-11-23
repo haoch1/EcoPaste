@@ -1,12 +1,11 @@
 //! Windows native desktop integration (single-instance mutex, system tray icon + context menu,
-//! global Alt+V hotkey, DWM rounded dark frame, taskbar icon, and focus-restoring hide/show).
+//! global Alt+Q hotkey, HKCU Run auto-start, DWM rounded frame, taskbar icon, and hide/show).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCommand {
     TogglePanel,
     ShowPanel,
-    OpenSettings,
-    ToggleWatching,
+    OpenDataDir,
     Quit,
 }
 
@@ -15,52 +14,61 @@ mod imp {
     use super::SystemCommand;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::sync::atomic::{AtomicIsize, Ordering};
-    use std::sync::{mpsc, OnceLock};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::{OnceLock, mpsc};
 
     use raw_window_handle::RawWindowHandle;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND,
+        LPARAM, LRESULT, POINT, WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+        RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT,
+        HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
     };
     use windows::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, IsWindowVisible, LoadImageW,
-        PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-        SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HICON, HWND_MESSAGE,
-        HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MF_SEPARATOR,
-        MF_STRING, MSG, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
-        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+        AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
+        HICON, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MF_CHECKED, MF_SEPARATOR,
+        MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
+        SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
+        SetForegroundWindow, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
         WM_RBUTTONUP, WM_SETICON, WM_USER, WNDCLASSW,
     };
+    use windows::core::PCWSTR;
 
     const HOTKEY_ID: i32 = 0xEC01;
-    const VK_V: u32 = 0x56;
+    const VK_Q: u32 = 0x51;
     const WM_TRAYICON: u32 = WM_USER + 0x101;
     const WM_SHOW_EXISTING: u32 = WM_USER + 0x102;
     const TRAY_UID: u32 = 1;
 
     const MENU_TOGGLE: usize = 1001;
-    const MENU_SETTINGS: usize = 1002;
-    const MENU_WATCH: usize = 1003;
+    const MENU_AUTOSTART: usize = 1002;
+    const MENU_DATA_DIR: usize = 1003;
     const MENU_QUIT: usize = 1004;
+
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_VALUE_NAME: &str = "EcoPaste";
 
     static CMD_TX: OnceLock<mpsc::Sender<SystemCommand>> = OnceLock::new();
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static HELPER_HWND: AtomicIsize = AtomicIsize::new(0);
     static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+    static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(true);
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -91,46 +99,117 @@ mod imp {
         }
     }
 
-    pub fn register_main_window(raw: RawWindowHandle, dark_mode: bool) {
+    pub fn is_auto_start_enabled() -> bool {
+        let subkey = wide(RUN_SUBKEY);
+        let value = wide(RUN_VALUE_NAME);
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                0,
+                KEY_READ,
+                &mut key,
+            ) != ERROR_SUCCESS
+            {
+                return false;
+            }
+            let exists = RegQueryValueExW(
+                key,
+                PCWSTR(value.as_ptr()),
+                None,
+                None,
+                None,
+                None,
+            ) == ERROR_SUCCESS;
+            let _ = RegCloseKey(key);
+            exists
+        }
+    }
+
+    pub fn set_auto_start(enabled: bool) -> bool {
+        let subkey = wide(RUN_SUBKEY);
+        let value = wide(RUN_VALUE_NAME);
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                0,
+                KEY_SET_VALUE,
+                &mut key,
+            ) != ERROR_SUCCESS
+            {
+                return false;
+            }
+
+            let ok = if enabled {
+                let Some(exe) = std::env::current_exe().ok() else {
+                    let _ = RegCloseKey(key);
+                    return false;
+                };
+                let cmd = format!("\"{}\" --silent", exe.display());
+                let data = wide(&cmd);
+                let bytes = std::slice::from_raw_parts(
+                    data.as_ptr() as *const u8,
+                    data.len() * size_of::<u16>(),
+                );
+                RegSetValueExW(key, PCWSTR(value.as_ptr()), 0, REG_SZ, Some(bytes))
+                    == ERROR_SUCCESS
+            } else {
+                let status = RegDeleteValueW(key, PCWSTR(value.as_ptr()));
+                status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND
+            };
+
+            let _ = RegCloseKey(key);
+            ok
+        }
+    }
+
+    pub fn register_main_window(raw: RawWindowHandle, start_hidden: bool) {
         if let RawWindowHandle::Win32(h) = raw {
             let hwnd = HWND(h.hwnd.get() as *mut c_void);
             MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-            apply_window_chrome(hwnd, dark_mode);
+            apply_window_corners(hwnd);
             apply_window_icon(hwnd);
+            if start_hidden {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            } else {
+                apply_topmost_state(hwnd, ALWAYS_ON_TOP.load(Ordering::SeqCst), false);
+            }
         }
     }
 
-    pub fn apply_theme_chrome(dark_mode: bool) {
+    pub fn set_always_on_top(pinned: bool) {
+        ALWAYS_ON_TOP.store(pinned, Ordering::SeqCst);
         let raw = MAIN_HWND.load(Ordering::SeqCst);
         if raw != 0 {
-            apply_window_chrome(HWND(raw as *mut c_void), dark_mode);
+            apply_topmost_state(HWND(raw as *mut c_void), pinned, true);
         }
     }
 
-    fn apply_window_chrome(hwnd: HWND, dark_mode: bool) {
+    fn apply_topmost_state(hwnd: HWND, pinned: bool, no_activate: bool) {
+        let insert_after = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let flags = if no_activate {
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        } else {
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+        };
         unsafe {
-            let dark: i32 = i32::from(dark_mode);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const i32 as *const c_void,
-                size_of::<i32>() as u32,
-            );
+            let _ = SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags);
+        }
+    }
+
+    fn apply_window_corners(hwnd: HWND) {
+        unsafe {
             let corner = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &corner as *const _ as *const c_void,
                 size_of::<u32>() as u32,
-            );
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
         }
     }
@@ -182,15 +261,8 @@ mod imp {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-            );
+            apply_topmost_state(hwnd, ALWAYS_ON_TOP.load(Ordering::SeqCst), false);
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }
@@ -259,12 +331,11 @@ mod imp {
                 };
                 HELPER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
-                // Register global Alt+V hotkey.
                 let _ = RegisterHotKey(
                     hwnd,
                     HOTKEY_ID,
                     HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_NOREPEAT.0),
-                    VK_V,
+                    VK_Q,
                 );
 
                 // Add Windows system tray icon with tooltip.
@@ -277,7 +348,7 @@ mod imp {
                     hIcon: load_embedded_icon(16).unwrap_or_default(),
                     ..Default::default()
                 };
-                let tip = "EcoPaste — 剪贴板管理 (Alt+V)";
+                let tip = "EcoPaste — 剪贴板管理 (Alt+Q)";
                 for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
                     *dst = src;
                 }
@@ -355,14 +426,21 @@ mod imp {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let t_toggle = wide("打开 / 隐藏剪贴板 (Alt+V)");
-        let t_settings = wide("设置与数据管理...");
-        let t_watch = wide("暂停 / 恢复监听");
+        let auto_start = is_auto_start_enabled();
+        let t_toggle = wide("打开 / 隐藏剪贴板 (Alt+Q)");
+        let t_autostart = wide("开机自启动");
+        let t_data_dir = wide("打开数据目录");
         let t_quit = wide("退出 EcoPaste");
 
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, PCWSTR(t_toggle.as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, PCWSTR(t_settings.as_ptr()));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_WATCH, PCWSTR(t_watch.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if auto_start { MF_CHECKED } else { MF_UNCHECKED },
+            MENU_AUTOSTART,
+            PCWSTR(t_autostart.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, MENU_DATA_DIR, PCWSTR(t_data_dir.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(t_quit.as_ptr()));
 
@@ -380,22 +458,26 @@ mod imp {
         );
         let _ = DestroyMenu(menu);
 
-        if let Some(tx) = CMD_TX.get() {
-            match cmd.0 as usize {
-                MENU_TOGGLE => {
+        match cmd.0 as usize {
+            MENU_TOGGLE => {
+                if let Some(tx) = CMD_TX.get() {
                     let _ = tx.send(SystemCommand::TogglePanel);
                 }
-                MENU_SETTINGS => {
-                    let _ = tx.send(SystemCommand::OpenSettings);
+            }
+            MENU_AUTOSTART => {
+                let _ = set_auto_start(!auto_start);
+            }
+            MENU_DATA_DIR => {
+                if let Some(tx) = CMD_TX.get() {
+                    let _ = tx.send(SystemCommand::OpenDataDir);
                 }
-                MENU_WATCH => {
-                    let _ = tx.send(SystemCommand::ToggleWatching);
-                }
-                MENU_QUIT => {
+            }
+            MENU_QUIT => {
+                if let Some(tx) = CMD_TX.get() {
                     let _ = tx.send(SystemCommand::Quit);
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 }
@@ -409,8 +491,8 @@ mod imp {
     pub fn ensure_single_instance() -> bool {
         true
     }
-    pub fn register_main_window(_raw: RawWindowHandle, _dark_mode: bool) {}
-    pub fn apply_theme_chrome(_dark_mode: bool) {}
+    pub fn register_main_window(_raw: RawWindowHandle, _start_hidden: bool) {}
+    pub fn set_always_on_top(_pinned: bool) {}
     pub fn show_main_window() {}
     pub fn hide_main_window() {}
     pub fn toggle_main_window() -> bool {
@@ -421,6 +503,6 @@ mod imp {
 }
 
 pub use imp::{
-    apply_theme_chrome, ensure_single_instance, hide_main_window, register_main_window,
+    ensure_single_instance, hide_main_window, register_main_window, set_always_on_top,
     show_main_window, shutdown_system_integration, start_system_integration, toggle_main_window,
 };

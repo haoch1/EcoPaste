@@ -124,8 +124,8 @@ impl SyncCoordinator {
                 }
             }
 
-            let raw = serde_json::to_vec(item)?;
-            let (nonce, ciphertext) = key.encrypt(&raw)?;
+            let json = serde_json::to_vec(item)?;
+            let (nonce, ciphertext) = key.encrypt(&json)?;
             envelopes_to_push.push(EncryptedEnvelope {
                 id: item.id.clone(),
                 hlc: item.hlc.clone(),
@@ -206,7 +206,7 @@ fn referenced_hashes(item: &ClipboardItem) -> Vec<String> {
 
 fn load_cursor(store: &SqliteStore, key: &str) -> CoreResult<Option<HlcTimestamp>> {
     match store.get_kv_value(key)? {
-        Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
+        Some(json) => Ok(Some(serde_json::from_str(&json)?)),
         None => Ok(None),
     }
 }
@@ -253,8 +253,8 @@ impl SyncTransport for DirectorySyncTransport {
             if !entry.file_type()?.is_file() {
                 continue;
             }
-            let raw = fs::read(entry.path())?;
-            let env: EncryptedEnvelope = serde_json::from_slice(&raw)?;
+            let json = fs::read(entry.path())?;
+            let env: EncryptedEnvelope = serde_json::from_slice(&json)?;
             if since.map(|s| env.hlc > *s).unwrap_or(true) {
                 out.push(env);
             }

@@ -1,23 +1,35 @@
-use std::sync::{mpsc, Arc};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use ecopaste_core_actions::ActionDescriptor;
 use ecopaste_core_engine::ClipboardEngine;
-use ecopaste_core_model::{
-    ClipboardItem, ClipboardItemSummary, ContentKind, SearchQuery, Settings, StorageStats,
+use ecopaste_core_model::{ClipboardItemSummary, ContentKind, CoreError, SearchQuery};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable,
+    alert::Alert,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    label::Label,
+    separator::Separator,
+    status_bar::StatusBar,
+    toolbar::{Toolbar, ToolbarGroup},
+    v_flex,
 };
-use gpui::{
-    actions, div, img, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, WindowControlArea,
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, Focusable, Image, KeyBinding, ListAlignment, ListState,
+    Subscription, Window, WindowControlArea, actions, img, prelude::*, px, transparent_black,
 };
 
-use crate::text_input::{TextInput, TextInputEvent, TextInputStyle};
-use crate::theme::{ThemeMode, ThemePalette};
-use crate::views::helpers::{icon_svg, kbd_badge};
+use crate::assets::{self, ecopaste_icon};
+use crate::views::helpers::icon_button;
 use crate::win_native::{self, SystemCommand};
 
+const INITIAL_PAGE_LIMIT: u32 = 200;
+const MAX_PAGE_LIMIT: u32 = 2_000;
+
 actions!(
-    ecopaste_app,
+    clipboard,
     [
         SelectNext,
         SelectPrev,
@@ -27,59 +39,68 @@ actions!(
         ToggleFavAction,
         DeleteSelectedAction,
         FocusSearch,
-        ToggleSettings,
         HidePanel,
     ]
 );
 
 pub fn bind_app_keys(cx: &mut App) {
+    let main = Some("EcoPaste");
+    let search = Some("EcoPaste > Input");
     cx.bind_keys([
-        KeyBinding::new("down", SelectNext, Some("EcoPasteApp")),
-        KeyBinding::new("up", SelectPrev, Some("EcoPasteApp")),
-        KeyBinding::new("enter", PastePrimary, Some("EcoPasteApp")),
-        KeyBinding::new("shift-enter", PastePlain, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-p", TogglePinAction, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-f", FocusSearch, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-k", FocusSearch, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-d", ToggleFavAction, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-delete", DeleteSelectedAction, Some("EcoPasteApp")),
-        KeyBinding::new("ctrl-,", ToggleSettings, Some("EcoPasteApp")),
-        KeyBinding::new("escape", HidePanel, Some("EcoPasteApp")),
+        KeyBinding::new("down", SelectNext, main),
+        KeyBinding::new("up", SelectPrev, main),
+        KeyBinding::new("enter", PastePrimary, main),
+        KeyBinding::new("shift-enter", PastePlain, main),
+        KeyBinding::new("down", SelectNext, search),
+        KeyBinding::new("up", SelectPrev, search),
+        KeyBinding::new("enter", PastePrimary, search),
+        KeyBinding::new("shift-enter", PastePlain, search),
+        KeyBinding::new("escape", HidePanel, search),
+        KeyBinding::new("ctrl-p", TogglePinAction, main),
+        KeyBinding::new("ctrl-d", ToggleFavAction, main),
+        KeyBinding::new("ctrl-delete", DeleteSelectedAction, main),
+        KeyBinding::new("ctrl-f", FocusSearch, main),
+        KeyBinding::new("ctrl-k", FocusSearch, main),
+        KeyBinding::new("escape", HidePanel, main),
     ]);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppPage {
-    Clipboard,
-    Settings,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterCategory {
+    All,
+    Text,
+    Image,
+    File,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ItemAction {
+    Copy,
+    Favorite,
+    Pin,
+    Delete,
 }
 
 pub struct EcoPasteView {
-    pub(crate) engine: Arc<ClipboardEngine>,
-    pub(crate) theme: ThemePalette,
-    pub(crate) active_page: AppPage,
-    pub(crate) keyword: String,
-    pub(crate) selected_kind: Option<ContentKind>,
-    pub(crate) only_favorited: bool,
-    pub(crate) items: Vec<ClipboardItemSummary>,
-    pub(crate) total_count: u64,
-    pub(crate) selected_idx: usize,
-    pub(crate) selected_detail: Option<ClipboardItem>,
-    pub(crate) available_actions: Vec<ActionDescriptor>,
-    pub(crate) action_preview: Option<String>,
-    pub(crate) stats: Option<StorageStats>,
-    pub(crate) settings: Settings,
-    pub(crate) status_toast: String,
-    pub(crate) is_watching: bool,
-    pub(crate) list_scroll: UniformListScrollHandle,
-    pub(crate) search_input: Entity<TextInput>,
-    pub(crate) note_input: Entity<TextInput>,
-    pub(crate) backup_path_input: Entity<TextInput>,
-    pub(crate) backup_pass_input: Entity<TextInput>,
-    pub(crate) sync_dir_input: Entity<TextInput>,
-    pub(crate) sync_pass_input: Entity<TextInput>,
+    pub(super) engine: Arc<ClipboardEngine>,
+    pub(super) items: Vec<ClipboardItemSummary>,
+    pub(super) source_icons: HashMap<String, Option<Arc<Image>>>,
+    pub(super) selected_idx: usize,
+    pub(super) list_scroll: ListState,
+    pub(super) keyword: String,
+    pub(super) only_favorited: bool,
+    filter_category: FilterCategory,
+    search_input: Entity<InputState>,
+    loaded_limit: u32,
+    has_more: bool,
+    total_count: u64,
+    paste_as_plain_text: bool,
+    window_pinned: bool,
+    status_notice: Option<String>,
+    status_seq: u64,
+    error: Option<String>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    _search_subscription: Subscription,
 }
 
 impl EcoPasteView {
@@ -89,179 +110,99 @@ impl EcoPasteView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = ThemePalette::for_mode(ThemeMode::Dark);
         let settings = engine.get_settings();
-        let is_watching = engine.is_watching();
-
-        let search_style = TextInputStyle {
-            text_color: theme.text_primary,
-            placeholder_color: theme.text_muted,
-            cursor_color: theme.accent,
-            selection_color: theme.accent_soft,
-            font_size: px(13.5),
-        };
-        let field_style = TextInputStyle {
-            font_size: px(12.5),
-            ..search_style
-        };
-
         let search_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "搜索剪贴板历史（支持单字 / 拼音 / 首字母 / 备注）...",
-                false,
-                search_style,
-            )
+            InputState::new(window, cx).placeholder("搜索剪贴板、拼音或备注...")
         });
-
-        let note_input = cx
-            .new(|cx| TextInput::new(cx, "添加备注（支持拼音与全文检索）...", false, field_style));
-
-        let default_backup_path = default_desktop_child("ecopaste-backup.ecopastebak");
-        let backup_path_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, "备份文件路径 (.ecopastebak)", false, field_style);
-            input.set_value(default_backup_path, false, cx);
-            input
-        });
-
-        let backup_pass_input =
-            cx.new(|cx| TextInput::new(cx, "输入加密 / 解密密码", true, field_style));
-
-        let default_sync_dir = default_desktop_child("EcoPasteSync");
-        let sync_dir_input = cx.new(|cx| {
-            let mut input = TextInput::new(
-                cx,
-                "云盘同步目录路径（如 OneDrive / Syncthing）",
-                false,
-                field_style,
-            );
-            input.set_value(default_sync_dir, false, cx);
-            input
-        });
-
-        let sync_pass_input =
-            cx.new(|cx| TextInput::new(cx, "输入端到端同步口令", true, field_style));
-
-        let mut subscriptions = Vec::new();
-        subscriptions.push(
-            cx.subscribe(&search_input, |this, _, event, cx| match event {
-                TextInputEvent::Changed(val) => {
-                    this.keyword = val.clone();
-                    this.refresh(cx);
+        let search_subscription = cx.subscribe(
+            &search_input,
+            |view, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.keyword = input.read(cx).value().to_string();
+                    view.reset_search(cx);
                 }
-                TextInputEvent::Submitted => {
-                    this.paste_selected(this.settings.general.paste_as_plain_text_default, cx);
-                }
-            }),
+            },
         );
-        subscriptions.push(cx.subscribe(&note_input, |this, _, event, cx| {
-            if let TextInputEvent::Submitted = event {
-                this.save_note(cx);
-            }
-        }));
+        search_input.focus_handle(cx).focus(window, cx);
 
-        // Background pump listening for Rust core clipboard events & Windows tray/hotkey signals.
         let mut core_rx = engine.subscribe_events();
-        cx.spawn(async move |this, cx| loop {
+        cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(90))
                 .await;
-
             let mut core_changed = false;
             while core_rx.try_recv().is_ok() {
                 core_changed = true;
             }
-
-            let mut cmds = Vec::new();
-            while let Ok(cmd) = sys_rx.try_recv() {
-                cmds.push(cmd);
-            }
-
-            if !core_changed && cmds.is_empty() {
+            let commands: Vec<_> = sys_rx.try_iter().collect();
+            if !core_changed && commands.is_empty() {
                 continue;
             }
-
-            let keep_going = cx
-                .update(|cx| {
-                    if let Some(view) = this.upgrade() {
-                        view.update(cx, |view, cx| {
-                            if core_changed {
-                                view.refresh(cx);
-                            }
-                            for cmd in cmds {
-                                view.handle_system_command(cmd, cx);
-                            }
-                        });
-                        true
-                    } else {
-                        false
+            let alive = cx.update(|window, cx| {
+                let Some(entity) = this.upgrade() else {
+                    return false;
+                };
+                entity.update(cx, |view, cx| {
+                    if core_changed {
+                        view.refresh(cx);
                     }
-                })
-                .unwrap_or(false);
-
-            if !keep_going {
+                    for command in commands {
+                        view.handle_system_command(command, window, cx);
+                    }
+                });
+                true
+            });
+            if !alive.unwrap_or(false) {
                 break;
             }
         })
         .detach();
 
-        let focus_handle = cx.focus_handle();
-        search_input.read(cx).focus_handle(cx).focus(window);
-
         let mut view = Self {
             engine,
-            theme,
-            active_page: AppPage::Clipboard,
-            keyword: String::new(),
-            selected_kind: None,
-            only_favorited: false,
             items: Vec::new(),
-            total_count: 0,
+            source_icons: HashMap::new(),
             selected_idx: 0,
-            selected_detail: None,
-            available_actions: Vec::new(),
-            action_preview: None,
-            stats: None,
-            settings,
-            status_toast: "就绪 · 正在监听剪贴板".to_string(),
-            is_watching,
-            list_scroll: UniformListScrollHandle::new(),
+            list_scroll: ListState::new(0, ListAlignment::Top, px(240.)),
+            keyword: String::new(),
+            only_favorited: false,
+            filter_category: FilterCategory::All,
             search_input,
-            note_input,
-            backup_path_input,
-            backup_pass_input,
-            sync_dir_input,
-            sync_pass_input,
-            focus_handle,
-            _subscriptions: subscriptions,
+            loaded_limit: INITIAL_PAGE_LIMIT,
+            has_more: false,
+            total_count: 0,
+            paste_as_plain_text: settings.general.paste_as_plain_text_default,
+            window_pinned: true,
+            status_notice: None,
+            status_seq: 0,
+            error: None,
+            focus_handle: cx.focus_handle(),
+            _search_subscription: search_subscription,
         };
         view.refresh(cx);
         view
     }
 
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_input.read(cx).focus_handle(cx).focus(window);
-    }
-
-    fn handle_system_command(&mut self, cmd: SystemCommand, cx: &mut Context<Self>) {
-        match cmd {
+    fn handle_system_command(
+        &mut self,
+        command: SystemCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
             SystemCommand::TogglePanel => {
                 if win_native::toggle_main_window() {
-                    self.active_page = AppPage::Clipboard;
+                    self.focus_search(window, cx);
                     self.refresh(cx);
                 }
             }
             SystemCommand::ShowPanel => {
                 win_native::show_main_window();
+                self.focus_search(window, cx);
                 self.refresh(cx);
             }
-            SystemCommand::OpenSettings => {
-                self.active_page = AppPage::Settings;
-                self.refresh(cx);
-                win_native::show_main_window();
-            }
-            SystemCommand::ToggleWatching => {
-                self.toggle_watching(cx);
+            SystemCommand::OpenDataDir => {
+                self.open_data_dir(cx);
             }
             SystemCommand::Quit => {
                 self.engine.stop_watching();
@@ -271,835 +212,458 @@ impl EcoPasteView {
         }
     }
 
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        let trimmed = self.keyword.trim();
-        let query = SearchQuery {
-            keyword: if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            },
-            kind: self.selected_kind,
-            group_id: None,
-            source_app_id: None,
-            only_favorited: self.only_favorited,
-            only_pinned: false,
-            limit: 200,
-            offset: 0,
-        };
+    fn open_data_dir(&mut self, cx: &mut Context<Self>) {
+        let dir = self.engine.data_dir().to_path_buf();
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(not(target_os = "windows"))]
+        let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
 
-        let prev_id = self.items.get(self.selected_idx).map(|i| i.id.clone());
-
-        match self.engine.search(&query) {
-            Ok(page) => {
-                self.items = page.items;
-                self.total_count = page.total;
-                if self.items.is_empty() {
-                    self.selected_idx = 0;
-                } else if let Some(pid) = prev_id {
-                    self.selected_idx = self.items.iter().position(|i| i.id == pid).unwrap_or(0);
-                } else {
-                    self.selected_idx = self.selected_idx.min(self.items.len() - 1);
-                }
-            }
-            Err(err) => {
-                self.status_toast = format!("查询失败：{err}");
+        match res {
+            Ok(_) => self.show_notice("已打开数据目录", cx),
+            Err(error) => {
+                self.error = Some(format!("无法打开数据目录：{error}"));
+                cx.notify();
             }
         }
+    }
 
-        self.stats = self.engine.storage_stats().ok();
-        self.load_selected_detail(cx);
+    fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn show_notice(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.status_seq = self.status_seq.wrapping_add(1);
+        let seq = self.status_seq;
+        self.status_notice = Some(message.into());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2_200))
+                .await;
+            let _ = view.update(cx, |panel, cx| {
+                if panel.status_seq == seq {
+                    panel.status_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let keyword = self.keyword.trim();
+        let (kind, text_group) = match self.filter_category {
+            FilterCategory::All => (None, false),
+            FilterCategory::Text => (None, true),
+            FilterCategory::Image => (Some(ContentKind::Image), false),
+            FilterCategory::File => (Some(ContentKind::File), false),
+        };
+        let query = SearchQuery {
+            keyword: (!keyword.is_empty()).then(|| keyword.to_string()),
+            kind,
+            text_group,
+            only_favorited: self.only_favorited,
+            limit: self.loaded_limit,
+            ..SearchQuery::default()
+        };
+        self.paste_as_plain_text = self
+            .engine
+            .get_settings()
+            .general
+            .paste_as_plain_text_default;
+        match self.engine.search(&query) {
+            Ok(page) => {
+                let selected = self.items.get(self.selected_idx).map(|item| &item.id);
+                self.selected_idx = selected
+                    .and_then(|id| page.items.iter().position(|item| &item.id == id))
+                    .unwrap_or_else(|| self.selected_idx.min(page.items.len().saturating_sub(1)));
+                if self.items != page.items {
+                    let anchor = self.list_scroll.logical_scroll_top();
+                    self.list_scroll.reset(page.items.len());
+                    if anchor.item_ix < page.items.len() {
+                        self.list_scroll.scroll_to(anchor);
+                    }
+                    self.items = page.items;
+                }
+                self.load_source_icons(cx);
+                self.total_count = page.total;
+                self.has_more = page.has_more;
+            }
+            Err(error) => self.error = Some(format!("查询失败：{error}")),
+        }
         cx.notify();
     }
 
-    pub(crate) fn select_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn load_source_icons(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        let paths: HashSet<_> = self
+            .items
+            .iter()
+            .filter_map(|item| item.source_app_path.as_deref())
+            .collect();
+        let missing: Vec<_> = paths
+            .iter()
+            .copied()
+            .filter(|path| !self.source_icons.contains_key(*path))
+            .map(str::to_owned)
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if self.source_icons.len() + missing.len() > 256 {
+            self.source_icons
+                .retain(|path, _| paths.contains(path.as_str()));
+        }
+        self.source_icons
+            .extend(missing.iter().map(|path| (path.clone(), None)));
+        let icons = cx.background_executor().spawn(async move {
+            missing
+                .into_iter()
+                .filter_map(|path| {
+                    let icon = assets::load_source_icon(&path)?;
+                    Some((path, icon))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |view, cx| {
+            let icons = icons.await;
+            if icons.is_empty() {
+                return;
+            }
+            let _ = view.update(cx, |panel, cx| {
+                for (path, icon) in icons {
+                    if let Some(entry) = panel.source_icons.get_mut(&path) {
+                        *entry = Some(icon);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reset_search(&mut self, cx: &mut Context<Self>) {
+        self.selected_idx = 0;
+        self.loaded_limit = INITIAL_PAGE_LIMIT;
+        self.has_more = false;
+        self.error = None;
+        self.items.clear();
+        self.list_scroll.reset(0);
+        self.refresh(cx);
+    }
+
+    pub(super) fn select_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.items.len() {
             self.selected_idx = ix;
-            self.action_preview = None;
-            self.list_scroll.scroll_to_item(ix, ScrollStrategy::Center);
-            self.load_selected_detail(cx);
+            self.list_scroll.scroll_to_reveal_item(ix);
+            if self.has_more
+                && ix + 15 >= self.items.len()
+                && self.loaded_limit < MAX_PAGE_LIMIT
+            {
+                self.loaded_limit = (self.loaded_limit + INITIAL_PAGE_LIMIT).min(MAX_PAGE_LIMIT);
+                self.refresh(cx);
+                return;
+            }
             cx.notify();
         }
     }
 
-    fn load_selected_detail(&mut self, cx: &mut Context<Self>) {
-        let Some(summary) = self.items.get(self.selected_idx) else {
-            self.selected_detail = None;
-            self.available_actions.clear();
-            self.action_preview = None;
-            return;
-        };
-        let id = summary.id.clone();
-        self.selected_detail = self.engine.get_item(&id).ok().flatten();
-        self.available_actions = self.engine.list_actions(&id).unwrap_or_default();
-        let note_str = self
-            .selected_detail
-            .as_ref()
-            .and_then(|d| d.note.clone())
-            .unwrap_or_default();
-        self.note_input.update(cx, |input, cx| {
-            input.set_value(note_str, false, cx);
-        });
-    }
-
-    pub(crate) fn paste_selected(&mut self, plain_text_only: bool, cx: &mut Context<Self>) {
+    pub(super) fn paste_selected(&mut self, plain_text: bool, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(self.selected_idx) else {
             return;
         };
         let id = item.id.clone();
-        let engine = self.engine.clone();
+        if let Err(error) = self.engine.copy_item(&id, plain_text) {
+            self.error = Some(match error {
+                CoreError::NoPlainText => "当前记录不包含纯文本内容".to_string(),
+                CoreError::NoClipboardContent => "当前记录内容已失效，无法粘贴".to_string(),
+                other => format!("粘贴失败：{other}"),
+            });
+            cx.notify();
+            return;
+        }
 
-        // Hide EcoPaste first so Windows returns keyboard focus to the user's previous app,
-        // then write clipboard and inject Ctrl+V.
+        self.error = None;
+        let engine = self.engine.clone();
         win_native::hide_main_window();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(65));
-            let _ = engine.paste_item(&id, plain_text_only);
+            if let Err(error) = engine.trigger_paste() {
+                tracing::warn!(%error, "Clipboard paste keystroke injection failed");
+            }
         });
-
-        self.status_toast = if plain_text_only {
-            "已纯文本粘贴".to_string()
-        } else {
-            "已粘贴到原应用".to_string()
-        };
         cx.notify();
     }
 
-    pub(crate) fn copy_selected(&mut self, plain_text_only: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
-            return;
-        };
-        match self.engine.copy_item(&item.id, plain_text_only) {
-            Ok(()) => self.status_toast = "已复制到系统剪贴板".to_string(),
-            Err(err) => self.status_toast = format!("复制失败：{err}"),
-        }
-        cx.notify();
+    pub(super) fn paste_default(&mut self, cx: &mut Context<Self>) {
+        self.paste_selected(self.paste_as_plain_text, cx);
     }
 
-    pub(crate) fn toggle_pin_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
+    pub(super) fn item_action(&mut self, ix: usize, action: ItemAction, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(ix) else {
             return;
         };
         let id = item.id.clone();
-        match self.engine.toggle_pin(&id) {
-            Ok(updated) => {
-                self.status_toast = if updated.pinned {
-                    "已置顶该记录".to_string()
+        self.selected_idx = ix;
+        let outcome = match action {
+            ItemAction::Copy => self
+                .engine
+                .copy_item(&id, false)
+                .map(|()| "已复制到剪贴板"),
+            ItemAction::Favorite => self.engine.toggle_favorite(&id).map(|updated| {
+                if updated.favorited {
+                    "已加入收藏"
                 } else {
-                    "已取消置顶".to_string()
-                };
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("置顶失败：{err}");
-                cx.notify();
-            }
-        }
-    }
-
-    pub(crate) fn toggle_favorite_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
-            return;
-        };
-        let id = item.id.clone();
-        match self.engine.toggle_favorite(&id) {
-            Ok(updated) => {
-                self.status_toast = if updated.favorited {
-                    "已加入收藏".to_string()
+                    "已取消收藏"
+                }
+            }),
+            ItemAction::Pin => self.engine.toggle_pin(&id).map(|updated| {
+                if updated.pinned {
+                    "已置顶记录"
                 } else {
-                    "已取消收藏".to_string()
+                    "已取消置顶"
+                }
+            }),
+            ItemAction::Delete => self.engine.delete_item(&id).map(|_| "已删除记录"),
+        };
+        match outcome {
+            Ok(notice) => {
+                self.error = None;
+                self.refresh(cx);
+                self.show_notice(notice, cx);
+            }
+            Err(error) => {
+                let name = match action {
+                    ItemAction::Copy => "复制",
+                    ItemAction::Favorite => "收藏",
+                    ItemAction::Pin => "置顶",
+                    ItemAction::Delete => "删除",
                 };
+                self.error = Some(match error {
+                    CoreError::NoClipboardContent => "当前记录内容已失效".to_string(),
+                    other => format!("{name}失败：{other}"),
+                });
                 self.refresh(cx);
             }
-            Err(err) => {
-                self.status_toast = format!("收藏失败：{err}");
-                cx.notify();
-            }
         }
     }
 
-    pub(crate) fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
-            return;
-        };
-        let id = item.id.clone();
-        match self.engine.delete_item(&id) {
-            Ok(_) => {
-                self.status_toast = "已删除记录".to_string();
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("删除失败：{err}");
-                cx.notify();
-            }
-        }
-    }
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let input_bg = cx.theme().colors.list;
 
-    pub(crate) fn run_action(&mut self, action_id: &str, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
-            return;
-        };
-        let id = item.id.clone();
-        match self.engine.run_action(&id, action_id, true) {
-            Ok(output) => {
-                let text = match output {
-                    ecopaste_core_actions::ActionOutput::TransformedText { text } => text,
-                    ecopaste_core_actions::ActionOutput::OpenUrl { url } => url,
-                };
-                self.action_preview = Some(text);
-                self.status_toast = format!("已执行动作并复制结果：{action_id}");
-            }
-            Err(err) => {
-                self.status_toast = format!("动作执行失败：{err}");
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn save_note(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(self.selected_idx) else {
-            return;
-        };
-        let id = item.id.clone();
-        let note_text = self.note_input.read(cx).value().to_string();
-        match self.engine.update_note(&id, Some(note_text)) {
-            Ok(_) => {
-                self.status_toast = "备注已保存并更新索引".to_string();
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("备注保存失败：{err}");
-                cx.notify();
-            }
-        }
-    }
-
-    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        let next_mode = self.theme.mode.toggled();
-        self.theme = ThemePalette::for_mode(next_mode);
-        win_native::apply_theme_chrome(next_mode.is_dark());
-        let theme = self.theme;
-        for input in [
-            &self.search_input,
-            &self.note_input,
-            &self.backup_path_input,
-            &self.backup_pass_input,
-            &self.sync_dir_input,
-            &self.sync_pass_input,
-        ] {
-            input.update(cx, |i, cx| {
-                i.set_colors(
-                    theme.text_primary,
-                    theme.text_muted,
-                    theme.accent,
-                    theme.accent_soft,
-                    cx,
-                );
-            });
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_watching(&mut self, cx: &mut Context<Self>) {
-        if self.is_watching {
-            self.engine.stop_watching();
-            self.is_watching = false;
-            self.status_toast = "已暂停剪贴板监听".to_string();
-        } else if self.engine.start_watching().is_ok() {
-            self.is_watching = true;
-            self.status_toast = "已恢复剪贴板监听".to_string();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn persist_settings(&mut self, cx: &mut Context<Self>) {
-        match self.engine.update_settings(self.settings.clone()) {
-            Ok(saved) => {
-                self.settings = saved;
-                self.status_toast = "设置已自动保存".to_string();
-            }
-            Err(err) => {
-                self.status_toast = format!("保存设置失败：{err}");
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn run_cas_gc(&mut self, cx: &mut Context<Self>) {
-        match self.engine.run_cas_gc() {
-            Ok((count, freed)) => {
-                self.status_toast = format!(
-                    "CAS 回收完成：清理 {count} 个孤立对象，释放 {}",
-                    crate::views::helpers::format_bytes(freed)
-                );
-                self.stats = self.engine.storage_stats().ok();
-            }
-            Err(err) => self.status_toast = format!("CAS 回收失败：{err}"),
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn clear_unpinned_history(&mut self, cx: &mut Context<Self>) {
-        match self.engine.clear_history() {
-            Ok(removed) => {
-                self.status_toast = format!("已清理 {removed} 条未置顶记录");
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("清理失败：{err}");
-                cx.notify();
-            }
-        }
-    }
-
-    pub(crate) fn export_backup(&mut self, cx: &mut Context<Self>) {
-        let path = self.backup_path_input.read(cx).value().trim().to_string();
-        let password = self.backup_pass_input.read(cx).value().to_string();
-        if path.is_empty() || password.is_empty() {
-            self.status_toast = "请填写备份路径与加密密码".to_string();
-            cx.notify();
-            return;
-        }
-        match self.engine.export_backup(&path, &password) {
-            Ok(info) => {
-                self.status_toast = format!(
-                    "加密导出成功：{} 条记录，{} 个对象",
-                    info.item_count, info.blob_count
-                );
-            }
-            Err(err) => self.status_toast = format!("导出失败：{err}"),
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn import_backup(&mut self, cx: &mut Context<Self>) {
-        let path = self.backup_path_input.read(cx).value().trim().to_string();
-        let password = self.backup_pass_input.read(cx).value().to_string();
-        if path.is_empty() || password.is_empty() {
-            self.status_toast = "请填写备份路径与解密密码".to_string();
-            cx.notify();
-            return;
-        }
-        match self.engine.import_backup(&path, &password) {
-            Ok(info) => {
-                self.status_toast = format!("解密导入成功：合并 {} 条记录", info.item_count);
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("导入失败：{err}");
-                cx.notify();
-            }
-        }
-    }
-
-    pub(crate) fn sync_directory(&mut self, cx: &mut Context<Self>) {
-        let dir = self.sync_dir_input.read(cx).value().trim().to_string();
-        let pass = self.sync_pass_input.read(cx).value().to_string();
-        if dir.is_empty() || pass.is_empty() {
-            self.status_toast = "请填写同步目录与端到端同步口令".to_string();
-            cx.notify();
-            return;
-        }
-        match self.engine.sync_with_directory(&dir, &pass) {
-            Ok(report) => {
-                self.status_toast = format!(
-                    "同步完成：上传 {} 条 / 拉取 {} 条",
-                    report.pushed_items, report.pulled_items
-                );
-                self.refresh(cx);
-            }
-            Err(err) => {
-                self.status_toast = format!("同步失败：{err}");
-                cx.notify();
-            }
-        }
-    }
-
-    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let is_settings = self.active_page == AppPage::Settings;
-
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .h(px(40.))
-            .px(px(12.))
-            .bg(theme.bg_titlebar)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .window_control_area(WindowControlArea::Drag)
-            // Left brand logo + live status dot
+        v_flex()
+            .flex_none()
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(6.))
+            .gap(px(10.))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(img("brand/logo.png").size(px(20.)).rounded(px(4.)))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child("EcoPaste"),
-                    )
-                    .child(
-                        div()
-                            .id("btn-watch-status")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.))
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(10.))
-                            .bg(if self.is_watching {
-                                theme.accent_soft
-                            } else {
-                                theme.warning_soft
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.toggle_watching(cx);
-                            }))
-                            .child(div().size(px(6.)).rounded(px(3.)).bg(if self.is_watching {
-                                theme.accent
-                            } else {
-                                theme.warning
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(if self.is_watching {
-                                        theme.accent_text
-                                    } else {
-                                        theme.warning
-                                    })
-                                    .child(if self.is_watching {
-                                        "监听中"
-                                    } else {
-                                        "已暂停"
-                                    }),
-                            ),
-                    ),
-            )
-            // Right utility & window controls
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .id("btn-theme-toggle")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .hover(|s| s.bg(theme.bg_card_hover))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.toggle_theme(cx);
-                            }))
-                            .child(icon_svg(
-                                if theme.mode.is_dark() {
-                                    "icons/sun.svg"
-                                } else {
-                                    "icons/moon.svg"
-                                },
-                                13.5,
-                                theme.text_secondary,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("btn-settings-toggle")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .bg(if is_settings {
-                                theme.accent_soft
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .hover(|s| s.bg(theme.bg_card_hover))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.active_page = if view.active_page == AppPage::Settings {
-                                    view.focus_search(window, cx);
-                                    AppPage::Clipboard
-                                } else {
-                                    AppPage::Settings
-                                };
-                                cx.notify();
-                            }))
-                            .child(icon_svg(
-                                "icons/settings.svg",
-                                13.5,
-                                if is_settings {
-                                    theme.accent_text
-                                } else {
-                                    theme.text_secondary
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("btn-window-hide")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .hover(|s| s.bg(theme.bg_card_hover))
-                            .cursor_pointer()
-                            .on_click(|_, _, _| {
-                                win_native::hide_main_window();
-                            })
-                            .child(icon_svg("icons/minus.svg", 13.5, theme.text_secondary)),
-                    )
-                    .child(
-                        div()
-                            .id("btn-window-close-to-tray")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .hover(|s| s.bg(theme.danger_soft))
-                            .cursor_pointer()
-                            .on_click(|_, _, _| {
-                                win_native::hide_main_window();
-                            })
-                            .child(icon_svg("icons/x.svg", 13.5, theme.text_secondary)),
-                    ),
-            )
-    }
-
-    fn render_search_and_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let has_keyword = !self.keyword.is_empty();
-
-        let kinds: [(Option<ContentKind>, &'static str); 7] = [
-            (None, "全部"),
-            (Some(ContentKind::Text), "文本"),
-            (Some(ContentKind::Link), "链接"),
-            (Some(ContentKind::Image), "图片"),
-            (Some(ContentKind::File), "文件"),
-            (Some(ContentKind::Color), "色值"),
-            (Some(ContentKind::Html), "富文本"),
-        ];
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(10.))
-            .bg(theme.bg_panel)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            // Command search bar
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(36.))
-                            .px(px(11.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.))
-                            .rounded(px(9.))
-                            .bg(theme.bg_input)
-                            .border_1()
-                            .border_color(theme.border_default)
-                            .child(icon_svg("icons/search.svg", 15., theme.text_muted))
-                            .child(div().flex_1().min_w_0().child(self.search_input.clone()))
-                            .when(has_keyword, |el| {
-                                el.child(
-                                    div()
-                                        .id("btn-clear-search")
-                                        .size(px(20.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(10.))
-                                        .hover(|s| s.bg(theme.bg_card_hover))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.search_input.update(cx, |i, cx| i.clear(cx));
-                                        }))
-                                        .child(icon_svg("icons/x.svg", 12., theme.text_muted)),
-                                )
-                            })
-                            .child(kbd_badge("Alt+V", &theme)),
-                    )
-                    .child(
-                        div()
-                            .id("btn-filter-fav")
-                            .h(px(36.))
-                            .px(px(11.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.))
-                            .rounded(px(9.))
-                            .bg(if self.only_favorited {
-                                theme.warning_soft
-                            } else {
-                                theme.bg_input
-                            })
-                            .border_1()
-                            .border_color(if self.only_favorited {
-                                theme.star
-                            } else {
-                                theme.border_default
-                            })
-                            .hover(|s| s.bg(theme.bg_card_hover))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.only_favorited = !view.only_favorited;
-                                view.refresh(cx);
-                            }))
-                            .child(icon_svg(
-                                if self.only_favorited {
-                                    "icons/star-filled.svg"
-                                } else {
-                                    "icons/star.svg"
-                                },
-                                13.5,
-                                if self.only_favorited {
-                                    theme.star
-                                } else {
-                                    theme.text_secondary
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(if self.only_favorited {
-                                        theme.star
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .child("收藏"),
-                            ),
-                    ),
-            )
-            // Filter pills row
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
+                h_flex()
+                    .h(px(32.))
                     .justify_between()
-                    .child(div().flex().flex_row().items_center().gap(px(5.)).children(
-                        kinds.into_iter().enumerate().map(|(idx, (kind, label))| {
-                            let active = self.selected_kind == kind;
-                            div()
-                                .id(("kind-pill", idx))
-                                .px(px(10.))
-                                .py(px(3.))
-                                .rounded(px(12.))
-                                .bg(if active {
-                                    theme.accent_soft
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .border_1()
-                                .border_color(if active {
-                                    theme.accent
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .hover(|s| if active { s } else { s.bg(theme.bg_card_hover) })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.selected_kind = kind;
-                                    view.refresh(cx);
-                                }))
-                                .text_size(px(12.))
-                                .font_weight(if active {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .text_color(if active {
-                                    theme.accent_text
-                                } else {
-                                    theme.text_secondary
-                                })
-                                .child(label)
-                        }),
-                    ))
                     .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(format!("共 {} 条", self.total_count))),
+                        h_flex()
+                            .h_full()
+                            .flex_1()
+                            .gap(px(8.))
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(img(assets::LOGO).size(px(24.)).rounded(px(5.)))
+                            .child(
+                                Label::new("EcoPaste")
+                                    .text_size(px(15.))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(
+                        Toolbar::new("window-actions")
+                            .p_0()
+                            .gap(px(2.))
+                            .child(
+                                icon_button(
+                                    "pin-window",
+                                    ecopaste_icon(assets::WINDOW_PIN),
+                                    if self.window_pinned {
+                                        "取消固定窗口"
+                                    } else {
+                                        "固定窗口"
+                                    },
+                                    self.window_pinned,
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.window_pinned = !view.window_pinned;
+                                    win_native::set_always_on_top(view.window_pinned);
+                                    view.show_notice(
+                                        if view.window_pinned {
+                                            "窗口已固定置顶"
+                                        } else {
+                                            "已取消窗口置顶"
+                                        },
+                                        cx,
+                                    );
+                                })),
+                            ),
                     ),
             )
-    }
-
-    fn render_footer(&self) -> impl IntoElement {
-        let theme = self.theme;
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .h(px(30.))
-            .px(px(12.))
-            .bg(theme.bg_titlebar)
-            .border_t_1()
-            .border_color(theme.border_subtle)
             .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.accent_text)
-                    .child(SharedString::from(self.status_toast.clone())),
+                Input::new(&self.search_input)
+                    .id("clipboard-search")
+                    .h(px(38.))
+                    .bg(input_bg)
+                    .aria_label("搜索剪贴板")
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(10.5))
-                    .text_color(theme.text_muted)
-                    .child("↑↓ 选择")
-                    .child("Enter 粘贴")
-                    .child("Shift+Enter 纯文本")
-                    .child("Ctrl+P 置顶")
-                    .child("Ctrl+D 收藏")
-                    .child("Esc 隐藏"),
+                Toolbar::new("history-controls")
+                    .p_0()
+                    .gap(px(8.))
+                    .content(
+                        ToolbarGroup::new("history-scope")
+                            .label("历史范围")
+                            .children(
+                                [
+                                    (false, "history", assets::HISTORY, "历史"),
+                                    (true, "favorites", assets::FAVORITES, "收藏"),
+                                ]
+                                .map(|(favorite, id, icon, label)| {
+                                    icon_button(
+                                        id,
+                                        ecopaste_icon(icon),
+                                        label,
+                                        self.only_favorited == favorite,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            if view.only_favorited != favorite {
+                                                view.only_favorited = favorite;
+                                                view.reset_search(cx);
+                                            }
+                                        },
+                                    ))
+                                }),
+                            ),
+                    )
+                    .content(Separator::vertical().h(px(16.)))
+                    .content(
+                        ToolbarGroup::new("history-kind")
+                            .label("类型筛选")
+                            .children(
+                                [
+                                    (FilterCategory::Text, "text", assets::TEXT, "文本"),
+                                    (FilterCategory::Image, "image", assets::IMAGES, "图片"),
+                                    (FilterCategory::File, "file", assets::FILES, "文件"),
+                                ]
+                                .map(|(filter, id, icon, label)| {
+                                    icon_button(
+                                        id,
+                                        ecopaste_icon(icon),
+                                        label,
+                                        self.filter_category == filter,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.filter_category =
+                                                if view.filter_category == filter {
+                                                    FilterCategory::All
+                                                } else {
+                                                    filter
+                                                };
+                                            view.reset_search(cx);
+                                        },
+                                    ))
+                                }),
+                            ),
+                    ),
             )
-    }
-}
-
-impl Focusable for EcoPasteView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
     }
 }
 
 impl Render for EcoPasteView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let count_label = if self.has_more {
+            format!("已加载 {} / 共 {} 项", self.items.len(), self.total_count)
+        } else {
+            format!("共 {} 项", self.total_count)
+        };
+        let right_label = match self.status_notice.as_deref() {
+            Some(notice) => Label::new(notice.to_string())
+                .text_size(px(11.5))
+                .text_color(cx.theme().primary),
+            None => Label::new("Enter 粘贴 · Shift+Enter 纯文本")
+                .text_size(px(11.5))
+                .text_color(cx.theme().muted_foreground),
+        };
 
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.bg_canvas)
-            .text_color(theme.text_primary)
-            .font_family("Microsoft YaHei UI")
-            .key_context("EcoPasteApp")
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .key_context("EcoPaste")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &SelectNext, _, cx| {
-                if !view.items.is_empty() {
-                    let next = (view.selected_idx + 1).min(view.items.len() - 1);
-                    view.select_index(next, cx);
-                }
+                let next = (view.selected_idx + 1).min(view.items.len().saturating_sub(1));
+                view.select_index(next, cx);
             }))
             .on_action(cx.listener(|view, _: &SelectPrev, _, cx| {
-                if !view.items.is_empty() {
-                    let prev = view.selected_idx.saturating_sub(1);
-                    view.select_index(prev, cx);
-                }
+                view.select_index(view.selected_idx.saturating_sub(1), cx);
             }))
             .on_action(cx.listener(|view, _: &PastePrimary, _, cx| {
-                if view.active_page == AppPage::Clipboard {
-                    let plain = view.settings.general.paste_as_plain_text_default;
-                    view.paste_selected(plain, cx);
-                }
+                view.paste_default(cx);
             }))
             .on_action(cx.listener(|view, _: &PastePlain, _, cx| {
-                if view.active_page == AppPage::Clipboard {
-                    view.paste_selected(true, cx);
-                }
+                view.paste_selected(true, cx);
             }))
             .on_action(cx.listener(|view, _: &TogglePinAction, _, cx| {
-                if view.active_page == AppPage::Clipboard {
-                    view.toggle_pin_selected(cx);
-                }
+                view.item_action(view.selected_idx, ItemAction::Pin, cx);
             }))
             .on_action(cx.listener(|view, _: &ToggleFavAction, _, cx| {
-                if view.active_page == AppPage::Clipboard {
-                    view.toggle_favorite_selected(cx);
-                }
+                view.item_action(view.selected_idx, ItemAction::Favorite, cx);
             }))
             .on_action(cx.listener(|view, _: &DeleteSelectedAction, _, cx| {
-                if view.active_page == AppPage::Clipboard {
-                    view.delete_selected(cx);
-                }
+                view.item_action(view.selected_idx, ItemAction::Delete, cx);
             }))
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
-                view.active_page = AppPage::Clipboard;
                 view.focus_search(window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|view, _: &ToggleSettings, window, cx| {
-                view.active_page = if view.active_page == AppPage::Settings {
-                    view.focus_search(window, cx);
-                    AppPage::Clipboard
-                } else {
-                    AppPage::Settings
-                };
-                cx.notify();
             }))
             .on_action(cx.listener(|view, _: &HidePanel, window, cx| {
-                if view.active_page == AppPage::Settings {
-                    view.active_page = AppPage::Clipboard;
-                    view.focus_search(window, cx);
-                    cx.notify();
+                if !view.keyword.is_empty() {
+                    view.search_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    view.keyword.clear();
+                    view.reset_search(cx);
                 } else {
                     win_native::hide_main_window();
                 }
             }))
-            .child(self.render_titlebar(cx))
-            .child(match self.active_page {
-                AppPage::Clipboard => div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_search_and_filters(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_row()
-                            .child(self.render_list_panel(cx))
-                            .child(self.render_detail_panel(cx)),
-                    )
-                    .into_any_element(),
-                AppPage::Settings => self.render_settings_view(cx).into_any_element(),
+            .child(self.header(cx))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(
+                    Alert::error("clipboard-error", error)
+                        .banner()
+                        .on_close(cx.listener(|view, _, _, cx| {
+                            view.error = None;
+                            cx.notify();
+                        })),
+                )
             })
-            .child(self.render_footer())
-    }
-}
-
-fn default_desktop_child(file_name: &str) -> String {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        format!("{profile}\\Desktop\\{file_name}")
-    } else if let Ok(home) = std::env::var("HOME") {
-        format!("{home}/Desktop/{file_name}")
-    } else {
-        file_name.to_string()
+            .child(self.render_list_panel(cx))
+            .child(
+                StatusBar::new()
+                    .flex_none()
+                    .h(px(34.))
+                    .px(px(16.))
+                    .bg(transparent_black())
+                    .border_0()
+                    .left(
+                        Label::new(count_label)
+                            .text_size(px(11.5))
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .right(right_label),
+            )
     }
 }

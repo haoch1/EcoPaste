@@ -49,6 +49,7 @@ pub struct EnrichmentJob {
 #[derive(Default)]
 pub struct SelfWriteGuard {
     suppressed_hashes: Mutex<Vec<String>>,
+    suppressed_change_counts: Mutex<Vec<i64>>,
 }
 
 impl SelfWriteGuard {
@@ -63,6 +64,25 @@ impl SelfWriteGuard {
     pub fn consume_if_suppressed(&self, content_hash: &str) -> bool {
         let mut guard = self.suppressed_hashes.lock();
         if let Some(pos) = guard.iter().position(|h| h == content_hash) {
+            guard.remove(pos);
+            return true;
+        }
+        false
+    }
+
+    pub fn suppress_change_count(&self, change_count: i64) {
+        let mut guard = self.suppressed_change_counts.lock();
+        if guard.len() > 16 {
+            guard.clear();
+        }
+        if !guard.contains(&change_count) {
+            guard.push(change_count);
+        }
+    }
+
+    pub fn consume_change_count(&self, change_count: i64) -> bool {
+        let mut guard = self.suppressed_change_counts.lock();
+        if let Some(pos) = guard.iter().position(|&seq| seq == change_count) {
             guard.remove(pos);
             return true;
         }
@@ -117,17 +137,20 @@ impl CapturePipeline {
 
         let now = now_ms();
         if settings.retention.deduplicate {
-            if let Some(mut existing) = self.store.find_active_by_content_hash(&content_hash)? {
-                existing.updated_at_ms = now;
-                existing.hlc = self.clock.tick();
-                if payload.source_app.is_some() {
-                    existing.source_app = payload.source_app;
+            if let Some(existing) = self.store.find_active_by_content_hash(&content_hash)? {
+                if let Some(updated) = self.store.update_active_item(&existing.id, |item| {
+                    item.updated_at_ms = now_ms();
+                    item.hlc = self.clock.tick();
+                    if payload.source_app.is_some() {
+                        item.source_app.clone_from(&payload.source_app);
+                    }
+                    true
+                })? {
+                    let _ = self.events.send(EngineEvent::ItemUpdated {
+                        item: updated.to_summary(),
+                    });
+                    return Ok(IngestOutcome::Deduplicated(updated));
                 }
-                self.store.upsert_item(&existing)?;
-                let _ = self.events.send(EngineEvent::ItemUpdated {
-                    item: existing.to_summary(),
-                });
-                return Ok(IngestOutcome::Deduplicated(existing));
             }
         }
 
@@ -153,10 +176,10 @@ impl CapturePipeline {
                     .image_mime
                     .clone()
                     .unwrap_or_else(|| "image/png".to_string());
-                let dims = image::guess_format(bytes)
+                let dims = image::ImageReader::new(Cursor::new(bytes))
+                    .with_guessed_format()
                     .ok()
-                    .and_then(|_| image::load_from_memory(bytes).ok())
-                    .map(|img| (img.width(), img.height()));
+                    .and_then(|reader| reader.into_dimensions().ok());
                 let (w, h) = dims
                     .map(|(w, h)| (Some(w), Some(h)))
                     .unwrap_or((None, None));
@@ -237,57 +260,78 @@ pub fn run_enrichment_job(
     ocr: &dyn OcrProvider,
     events: &broadcast::Sender<EngineEvent>,
 ) -> CoreResult<bool> {
-    let Some(mut item) = store.get_item(&job.item_id)? else {
+    let Some(item) = store.get_item(&job.item_id)? else {
         return Ok(false);
     };
-    if item.deleted_at_ms.is_some() {
+    if item.deleted_at_ms.is_some()
+        || item.image_blob.as_ref().map(|blob| &blob.hash) != Some(&job.image_blob_hash)
+    {
         return Ok(false);
     }
 
     let raw_bytes = cas.get(&job.image_blob_hash)?;
-    let mut changed = false;
-
-    if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
-        let thumb = decoded.thumbnail(THUMB_MAX_DIM, THUMB_MAX_DIM);
-        let mut buf = Cursor::new(Vec::new());
-        if thumb.write_to(&mut buf, ImageFormat::Png).is_ok() {
-            let thumb_bytes = buf.into_inner();
-            let blob = cas.put(
-                &thumb_bytes,
-                "image/png",
-                Some(thumb.width()),
-                Some(thumb.height()),
-            )?;
-            item.thumbnail_blob = Some(blob);
-            if let Some(img_ref) = item.image_blob.as_mut() {
-                img_ref.width = Some(decoded.width());
-                img_ref.height = Some(decoded.height());
+    let thumbnail = match image::load_from_memory(&raw_bytes) {
+        Ok(decoded) => {
+            let thumb = decoded.thumbnail(THUMB_MAX_DIM, THUMB_MAX_DIM);
+            let mut buf = Cursor::new(Vec::new());
+            if thumb.write_to(&mut buf, ImageFormat::Png).is_ok() {
+                let blob = cas.put(
+                    buf.get_ref(),
+                    "image/png",
+                    Some(thumb.width()),
+                    Some(thumb.height()),
+                )?;
+                Some((blob, decoded.width(), decoded.height()))
+            } else {
+                None
             }
-            changed = true;
         }
-    }
+        Err(_) => None,
+    };
 
-    match ocr.recognize_text(&raw_bytes) {
-        Ok(Some(text)) if !text.trim().is_empty() => {
-            item.ocr_text = Some(text.trim().to_string());
-            changed = true;
-        }
-        Ok(_) => {}
+    let ocr_text = match ocr.recognize_text(&raw_bytes) {
+        Ok(text) => text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
         Err(err) => {
             warn!(item_id = %job.item_id, %err, "OCR enrichment failed");
+            None
         }
+    };
+    if thumbnail.is_none() && ocr_text.is_none() {
+        return Ok(false);
     }
 
-    if changed {
+    let updated = store.update_active_item(&job.item_id, |item| {
+        let Some(image) = item
+            .image_blob
+            .as_mut()
+            .filter(|blob| blob.hash == job.image_blob_hash)
+        else {
+            return false;
+        };
+        if let Some((blob, width, height)) = thumbnail {
+            image.width = Some(width);
+            image.height = Some(height);
+            item.thumbnail_blob = Some(blob);
+        }
+        if let Some(text) = ocr_text {
+            item.ocr_text = Some(text);
+        }
         item.updated_at_ms = now_ms();
         item.hlc = clock.tick();
-        store.upsert_item(&item)?;
+        true
+    })?;
+    if let Some(item) = updated {
         let _ = events.send(EngineEvent::ItemUpdated {
             item: item.to_summary(),
         });
+        Ok(true)
+    } else {
+        Ok(false)
     }
-
-    Ok(changed)
 }
 
 /// Spawn the background enrichment loop on a Tokio runtime.
@@ -329,17 +373,26 @@ fn check_privacy_and_limits(payload: &IncomingPayload, settings: &Settings) -> O
         return Some(SkipReason::Empty);
     }
     if let Some(app) = &payload.source_app {
-        let lower_id = app.app_id.to_ascii_lowercase();
-        let lower_name = app.name.to_ascii_lowercase();
         if settings.privacy.ignored_app_ids.iter().any(|ignored| {
-            let ign = ignored.to_ascii_lowercase();
-            ign == lower_id || ign == lower_name
+            ignored.eq_ignore_ascii_case(&app.app_id) || ignored.eq_ignore_ascii_case(&app.name)
         }) {
             return Some(SkipReason::IgnoredApp(app.app_id.clone()));
         }
     }
-    let total_bytes = estimate_payload_bytes(payload);
-    if settings.privacy.max_payload_bytes > 0 && total_bytes > settings.privacy.max_payload_bytes {
+    let max_payload_bytes = settings.privacy.max_payload_bytes;
+    let max_image_bytes = settings.privacy.max_image_bytes;
+    if max_image_bytes > 0
+        && payload.image_bytes.as_ref().is_some_and(|image| image.len() as u64 > max_image_bytes)
+    {
+        return Some(SkipReason::ExceedsSizeLimit);
+    }
+    if max_payload_bytes > 0
+        && (estimate_payload_bytes(payload) > max_payload_bytes
+            || payload.file_paths.iter().any(|path| {
+                std::fs::metadata(path)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() > max_payload_bytes)
+            }))
+    {
         return Some(SkipReason::ExceedsSizeLimit);
     }
     None
@@ -462,12 +515,8 @@ fn build_preview_text(
             }
         }
         _ => {
-            let raw = payload.plain_text.as_deref().unwrap_or_default().trim();
-            let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            let mut preview: String = collapsed.chars().take(MAX_PREVIEW_CHARS).collect();
-            if collapsed.chars().count() > MAX_PREVIEW_CHARS {
-                preview.push('…');
-            }
+            let raw = payload.plain_text.as_deref().unwrap_or_default();
+            let preview = build_collapsed_preview(raw, MAX_PREVIEW_CHARS);
             if preview.is_empty() {
                 blake3_hex(b"empty")[..8].to_string()
             } else {
@@ -475,6 +524,38 @@ fn build_preview_text(
             }
         }
     }
+}
+
+fn build_collapsed_preview(raw: &str, max_chars: usize) -> String {
+    let mut preview = String::with_capacity(max_chars.min(raw.len()));
+    let mut count = 0usize;
+    let mut pending_space = false;
+
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            if count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count >= max_chars {
+                preview.push('…');
+                return preview;
+            }
+            preview.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= max_chars {
+            preview.push('…');
+            return preview;
+        }
+        preview.push(ch);
+        count += 1;
+    }
+
+    preview
 }
 
 fn estimate_payload_bytes(payload: &IncomingPayload) -> u64 {
@@ -503,7 +584,38 @@ mod tests {
     use ecopaste_core_model::SourceApp;
     use ecopaste_platform_api::MockPlatform;
     use image::{Rgba, RgbaImage};
-    use tempfile::tempdir;
+    use tempfile::{NamedTempFile, tempdir};
+
+    #[test]
+    fn collapsed_preview_and_change_count_guard_work() {
+        assert_eq!(build_collapsed_preview("  hello\n\t world  ", 20), "hello world");
+        assert_eq!(build_collapsed_preview("abcdef", 4), "abcd…");
+        assert_eq!(build_collapsed_preview("   \n\t  ", 10), "");
+
+        let guard = SelfWriteGuard::default();
+        guard.suppress_change_count(42);
+        assert!(guard.consume_change_count(42));
+        assert!(!guard.consume_change_count(42));
+    }
+
+    #[test]
+    fn file_size_limit_checks_original_file_metadata() {
+        let mut settings = Settings::default();
+        settings.privacy.max_payload_bytes = 4096;
+        let file = NamedTempFile::new().unwrap();
+        let payload = IncomingPayload {
+            file_paths: vec![file.path().to_string_lossy().into_owned()],
+            ..IncomingPayload::text("")
+        };
+
+        file.as_file().set_len(4096).unwrap();
+        assert_eq!(check_privacy_and_limits(&payload, &settings), None);
+        file.as_file().set_len(4097).unwrap();
+        assert_eq!(
+            check_privacy_and_limits(&payload, &settings),
+            Some(SkipReason::ExceedsSizeLimit)
+        );
+    }
 
     #[test]
     fn privacy_filter_blocks_concealed_and_password_managers() {

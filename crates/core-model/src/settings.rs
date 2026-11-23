@@ -23,7 +23,7 @@ impl Default for GeneralSettings {
             auto_start: false,
             paste_as_plain_text_default: false,
             sound_on_copy: false,
-            toggle_shortcut: "Alt+V".to_string(),
+            toggle_shortcut: "Alt+Q".to_string(),
             language: "zh-CN".to_string(),
         }
     }
@@ -37,6 +37,8 @@ pub struct PrivacySettings {
     pub ignore_transient: bool,
     /// Skip payloads larger than this threshold (in bytes) to protect memory/disk.
     pub max_payload_bytes: u64,
+    #[serde(default = "default_image_limit")]
+    pub max_image_bytes: u64,
     /// Bundle IDs / process names excluded from clipboard capture.
     pub ignored_app_ids: Vec<String>,
 }
@@ -46,7 +48,8 @@ impl Default for PrivacySettings {
         Self {
             ignore_concealed: true,
             ignore_transient: true,
-            max_payload_bytes: 50 * 1024 * 1024, // 50 MiB
+            max_payload_bytes: default_image_limit(),
+            max_image_bytes: default_image_limit(),
             ignored_app_ids: vec![
                 "com.1password.1password".to_string(),
                 "com.agilebits.onepassword7".to_string(),
@@ -61,12 +64,19 @@ impl Default for PrivacySettings {
     }
 }
 
+fn default_image_limit() -> u64 {
+    50 * 1024 * 1024
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetentionSettings {
     /// Maximum unpinned/unfavorited items to retain (0 = unlimited).
     pub max_items: u32,
     /// Maximum retention age in days for unpinned/unfavorited items (0 = unlimited).
     pub max_age_days: u32,
+    /// Maximum bytes of captured images and thumbnails (0 = unlimited).
+    #[serde(default)]
+    pub max_image_cache_bytes: u64,
     /// Deduplicate identical captures by bumping existing item timestamp.
     pub deduplicate: bool,
 }
@@ -74,8 +84,9 @@ pub struct RetentionSettings {
 impl Default for RetentionSettings {
     fn default() -> Self {
         Self {
-            max_items: 2_000,
-            max_age_days: 90,
+            max_items: 0,
+            max_age_days: 0,
+            max_image_cache_bytes: 0,
             deduplicate: true,
         }
     }

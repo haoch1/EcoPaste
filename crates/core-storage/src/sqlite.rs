@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS clipboard_items (
 CREATE INDEX IF NOT EXISTS idx_items_active_sort
     ON clipboard_items(deleted_at_ms, pinned DESC, updated_at_ms DESC);
 
+CREATE INDEX IF NOT EXISTS idx_items_active_fav_sort
+    ON clipboard_items(favorited, pinned DESC, updated_at_ms DESC)
+    WHERE deleted_at_ms IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_items_content_hash
     ON clipboard_items(content_hash, deleted_at_ms);
 
@@ -128,15 +132,15 @@ impl SqliteStore {
     pub fn load_settings(&self) -> CoreResult<Settings> {
         let conn = self.conn.lock();
         match get_kv(&conn, "settings")? {
-            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            Some(json) => Ok(serde_json::from_str(&json)?),
             None => Ok(Settings::default()),
         }
     }
 
     pub fn save_settings(&self, settings: &Settings) -> CoreResult<()> {
         let conn = self.conn.lock();
-        let raw = serde_json::to_string(settings)?;
-        set_kv(&conn, "settings", &raw)
+        let json = serde_json::to_string(settings)?;
+        set_kv(&conn, "settings", &json)
     }
 
     pub fn get_kv_value(&self, key: &str) -> CoreResult<Option<String>> {
@@ -156,6 +160,34 @@ impl SqliteStore {
         upsert_item_tx(&tx, item)?;
         tx.commit().map_err(map_sql_err)?;
         Ok(())
+    }
+
+    /// Apply a change to the current active item and reindex it in the same transaction.
+    /// Return `false` from the callback to skip writing a stale or inapplicable change.
+    pub fn update_active_item(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut ClipboardItem) -> bool,
+    ) -> CoreResult<Option<ClipboardItem>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        let item = tx
+            .query_row(
+                "SELECT * FROM clipboard_items WHERE id = ?1 AND deleted_at_ms IS NULL",
+                params![id],
+                row_to_item,
+            )
+            .optional()
+            .map_err(map_sql_err)?;
+        let Some(mut item) = item else {
+            return Ok(None);
+        };
+        if !update(&mut item) {
+            return Ok(None);
+        }
+        upsert_item_tx(&tx, &item)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(Some(item))
     }
 
     /// Apply an item update using deterministic Hybrid Logical Clock LWW semantics.
@@ -282,23 +314,9 @@ impl SqliteStore {
     pub fn soft_delete_item(&self, id: &str, hlc: &HlcTimestamp) -> CoreResult<bool> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(map_sql_err)?;
-        let ts = now_ms();
-        let affected = tx
-            .execute(
-                "UPDATE clipboard_items
-                 SET deleted_at_ms = ?1, updated_at_ms = ?1,
-                     hlc_physical_ms = ?2, hlc_logical = ?3, hlc_node_id = ?4
-                 WHERE id = ?5 AND deleted_at_ms IS NULL",
-                params![ts, hlc.physical_ms, hlc.logical as i64, hlc.node_id, id],
-            )
-            .map_err(map_sql_err)?;
-        tx.execute(
-            "DELETE FROM clipboard_items_fts WHERE item_id = ?1",
-            params![id],
-        )
-        .map_err(map_sql_err)?;
+        let deleted = tombstone_item_tx(&tx, id, now_ms(), hlc)?;
         tx.commit().map_err(map_sql_err)?;
-        Ok(affected > 0)
+        Ok(deleted)
     }
 
     /// Clear all unpinned and unfavorited items.
@@ -321,20 +339,7 @@ impl SqliteStore {
         };
         let ts = now_ms();
         for id in &ids {
-            let hlc = hlc_gen();
-            tx.execute(
-                "UPDATE clipboard_items
-                 SET deleted_at_ms = ?1, updated_at_ms = ?1,
-                     hlc_physical_ms = ?2, hlc_logical = ?3, hlc_node_id = ?4
-                 WHERE id = ?5",
-                params![ts, hlc.physical_ms, hlc.logical as i64, hlc.node_id, id],
-            )
-            .map_err(map_sql_err)?;
-            tx.execute(
-                "DELETE FROM clipboard_items_fts WHERE item_id = ?1",
-                params![id],
-            )
-            .map_err(map_sql_err)?;
+            tombstone_item_tx(&tx, id, ts, &hlc_gen())?;
         }
         tx.commit().map_err(map_sql_err)?;
         Ok(ids.len() as u64)
@@ -388,20 +393,7 @@ impl SqliteStore {
         }
 
         for id in &stale_ids {
-            let hlc = hlc_gen();
-            tx.execute(
-                "UPDATE clipboard_items
-                 SET deleted_at_ms = ?1, updated_at_ms = ?1,
-                     hlc_physical_ms = ?2, hlc_logical = ?3, hlc_node_id = ?4
-                 WHERE id = ?5",
-                params![now, hlc.physical_ms, hlc.logical as i64, hlc.node_id, id],
-            )
-            .map_err(map_sql_err)?;
-            tx.execute(
-                "DELETE FROM clipboard_items_fts WHERE item_id = ?1",
-                params![id],
-            )
-            .map_err(map_sql_err)?;
+            tombstone_item_tx(&tx, id, now, &hlc_gen())?;
         }
 
         tx.commit().map_err(map_sql_err)?;
@@ -575,6 +567,10 @@ impl SqliteStore {
             where_parts.push(format!("i.kind = ?{}", values.len()));
         }
 
+        if query.text_group {
+            where_parts.push("i.kind IN ('text', 'html', 'rtf', 'link', 'color')".to_string());
+        }
+
         if let Some(group_id) = query.group_id.as_deref() {
             values.push(Value::Text(group_id.to_string()));
             where_parts.push(format!("i.group_id = ?{}", values.len()));
@@ -615,23 +611,25 @@ impl SqliteStore {
         let offset_idx = values.len();
 
         let order_clause = if join_fts {
-            "ORDER BY i.pinned DESC, bm25(clipboard_items_fts), i.updated_at_ms DESC"
+            "ORDER BY i.pinned DESC, bm25(clipboard_items_fts), i.updated_at_ms DESC, i.id DESC"
         } else {
-            "ORDER BY i.pinned DESC, i.updated_at_ms DESC"
+            "ORDER BY i.pinned DESC, i.updated_at_ms DESC, i.id DESC"
         };
 
         let select_sql = format!(
             "SELECT i.id, i.kind, i.preview_text, i.thumb_blob_json, i.image_blob_json,
                     i.file_paths_json, i.source_app_name, i.source_app_id, i.note,
                     i.pinned, i.favorited, i.group_id, i.char_count, i.byte_size,
-                    i.created_at_ms, i.updated_at_ms
+                    i.created_at_ms, i.updated_at_ms, i.source_app_path
              {from_clause}
              WHERE {where_clause}
              {order_clause}
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
-        let mut stmt = conn.prepare(&select_sql).map_err(map_sql_err)?;
+        let mut stmt = conn
+            .prepare_cached(&select_sql)
+            .map_err(map_sql_err)?;
         let items = stmt
             .query_map(rusqlite::params_from_iter(&values), row_to_summary)
             .map_err(map_sql_err)?
@@ -665,7 +663,38 @@ fn configure_connection(conn: &Connection) -> CoreResult<()> {
         .map_err(map_sql_err)?;
     conn.pragma_update(None, "temp_store", "MEMORY")
         .map_err(map_sql_err)?;
+    conn.pragma_update(None, "cache_size", -8_000)
+        .map_err(map_sql_err)?;
     Ok(())
+}
+
+fn tombstone_item_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    deleted_at_ms: i64,
+    hlc: &HlcTimestamp,
+) -> CoreResult<bool> {
+    let affected = tx
+        .execute(
+            "UPDATE clipboard_items
+             SET deleted_at_ms = ?1, updated_at_ms = ?1,
+                 hlc_physical_ms = ?2, hlc_logical = ?3, hlc_node_id = ?4
+             WHERE id = ?5 AND deleted_at_ms IS NULL",
+            params![
+                deleted_at_ms,
+                hlc.physical_ms,
+                i64::from(hlc.logical),
+                hlc.node_id,
+                id
+            ],
+        )
+        .map_err(map_sql_err)?;
+    tx.execute(
+        "DELETE FROM clipboard_items_fts WHERE item_id = ?1",
+        params![id],
+    )
+    .map_err(map_sql_err)?;
+    Ok(affected > 0)
 }
 
 fn upsert_item_tx(tx: &rusqlite::Transaction<'_>, item: &ClipboardItem) -> CoreResult<()> {
@@ -822,11 +851,14 @@ fn row_to_summary(row: &Row<'_>) -> rusqlite::Result<ClipboardItemSummary> {
         kind,
         preview_text: row.get(2)?,
         thumbnail_hash: thumb_blob.map(|b| b.hash),
+        image_hash: image_blob.as_ref().map(|b| b.hash.clone()),
         image_width: image_blob.as_ref().and_then(|b| b.width),
         image_height: image_blob.as_ref().and_then(|b| b.height),
         file_count: file_paths.len() as u32,
+        first_file_path: file_paths.into_iter().next(),
         source_app_name: row.get(6)?,
         source_app_id: row.get(7)?,
+        source_app_path: row.get(16)?,
         note: row.get(8)?,
         pinned: row.get::<_, i32>(9)? != 0,
         favorited: row.get::<_, i32>(10)? != 0,

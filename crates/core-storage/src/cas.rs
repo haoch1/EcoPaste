@@ -2,8 +2,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ecopaste_core_model::{blake3_hex, BlobRef, CoreError, CoreResult};
+
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CasStats {
@@ -45,8 +48,9 @@ impl CasStore {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            // Write atomically via a sibling temp file then rename.
-            let tmp_name = format!(".{}.{}.tmp", hash, std::process::id());
+            // Write atomically via a unique sibling temp file then rename.
+            let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp_name = format!(".{}.{}.{}.tmp", hash, std::process::id(), seq);
             let tmp_path = target.with_file_name(tmp_name);
             let mut file = fs::File::create(&tmp_path)?;
             file.write_all(bytes)?;

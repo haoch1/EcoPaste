@@ -64,7 +64,6 @@ pub fn analyze_item(item: &ClipboardItem) -> SearchDocument {
 /// Tokenize arbitrary text into lowercased ASCII terms + CJK unigrams & bigrams.
 pub fn tokenize_text(input: &str) -> String {
     // Cap indexing budget per item so gigantic 5MB text pastes stay fast and lean.
-    let bounded: String = input.chars().take(16_384).collect();
     let mut tokens: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -101,7 +100,7 @@ pub fn tokenize_text(input: &str) -> String {
         run.clear();
     };
 
-    for ch in bounded.chars() {
+    for ch in input.chars().take(16_384) {
         if is_cjk(ch) {
             flush_ascii(&mut ascii_buf, &mut push_unique);
             cjk_run.push(ch);
@@ -126,7 +125,6 @@ pub fn tokenize_text(input: &str) -> String {
 /// emitting sliding-window prefixes from each position so mid-sentence pinyin and acronym
 /// queries (e.g. `jiantieban` or `jtb` inside `跨平台剪贴板工具`) match via FTS5 prefix index.
 pub fn extract_pinyin_tokens(input: &str) -> String {
-    let bounded: String = input.chars().take(1_024).collect();
     let mut tokens: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -163,7 +161,7 @@ pub fn extract_pinyin_tokens(input: &str) -> String {
         syllables.clear();
     };
 
-    for ch in bounded.chars() {
+    for ch in input.chars().take(1_024) {
         if let Some(py) = ch.to_pinyin() {
             run_syllables.push(py.plain());
             if run_syllables.len() >= 64 {

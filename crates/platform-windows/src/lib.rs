@@ -110,6 +110,25 @@ mod native {
         }
     }
 
+    fn open_clipboard_with_retry() -> CoreResult<ClipboardContext> {
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match ClipboardContext::new() {
+                Ok(ctx) => return Ok(ctx),
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                }
+            }
+        }
+        Err(CoreError::Platform(format!(
+            "failed to access Windows clipboard: {}",
+            last_err.map(|e| e.to_string()).unwrap_or_default()
+        )))
+    }
+
     pub fn read_clipboard() -> CoreResult<Option<IncomingPayload>> {
         let source_app = active_app();
         if is_concealed_clipboard() {
@@ -126,8 +145,7 @@ mod native {
             }));
         }
 
-        let ctx = ClipboardContext::new()
-            .map_err(|e| CoreError::Platform(format!("failed to read Windows clipboard: {e}")))?;
+        let ctx = open_clipboard_with_retry()?;
 
         let plain_text = ctx.get_text().ok().filter(|s| !s.is_empty());
         let html = if ctx.has(ContentFormat::Html) {
@@ -174,15 +192,13 @@ mod native {
     }
 
     pub fn write_clipboard(payload: &OutgoingClipboardWrite) -> CoreResult<()> {
-        let ctx = ClipboardContext::new()
-            .map_err(|e| CoreError::Platform(format!("failed to write Windows clipboard: {e}")))?;
+        let ctx = open_clipboard_with_retry()?;
 
         if payload.plain_text_only {
-            if let Some(text) = &payload.plain_text {
-                ctx.set_text(text.clone())
-                    .map_err(|e| CoreError::Platform(e.to_string()))?;
-            }
-            return Ok(());
+            let text = payload.plain_text.as_ref().ok_or(CoreError::NoPlainText)?;
+            return ctx
+                .set_text(text.clone())
+                .map_err(|e| CoreError::Platform(e.to_string()));
         }
 
         if let Some(png) = &payload.image_png_bytes {
@@ -209,11 +225,11 @@ mod native {
         if let Some(rtf) = &payload.rtf {
             contents.push(ClipboardContent::Rtf(rtf.clone()));
         }
-        if !contents.is_empty() {
-            ctx.set(contents)
-                .map_err(|e| CoreError::Platform(e.to_string()))?;
+        if contents.is_empty() {
+            return Err(CoreError::NoClipboardContent);
         }
-        Ok(())
+        ctx.set(contents)
+            .map_err(|e| CoreError::Platform(e.to_string()))
     }
 
     pub fn trigger_paste() -> CoreResult<()> {

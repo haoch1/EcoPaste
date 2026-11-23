@@ -151,22 +151,22 @@ impl BackupService {
         password: &str,
         input_path: impl AsRef<Path>,
     ) -> CoreResult<BackupInspectInfo> {
-        let raw = fs::read(input_path)?;
-        if raw.len() < HEADER_LEN || &raw[0..4] != MAGIC {
+        let archive = fs::read(input_path)?;
+        if archive.len() < HEADER_LEN || &archive[0..4] != MAGIC {
             return Err(CoreError::InvalidInput(
                 "not a valid EcoPaste encrypted backup file".to_string(),
             ));
         }
-        let version = raw[4];
+        let version = archive[4];
         if version != FORMAT_VERSION {
             return Err(CoreError::InvalidInput(format!(
                 "unsupported backup version: {version}"
             )));
         }
 
-        let salt = &raw[5..5 + SALT_LEN];
-        let nonce_bytes = &raw[5 + SALT_LEN..HEADER_LEN];
-        let ciphertext = &raw[HEADER_LEN..];
+        let salt = &archive[5..5 + SALT_LEN];
+        let nonce_bytes = &archive[5 + SALT_LEN..HEADER_LEN];
+        let ciphertext = &archive[HEADER_LEN..];
 
         let mut key = derive_key(password, salt)?;
         let cipher = XChaCha20Poly1305::new((&key).into());

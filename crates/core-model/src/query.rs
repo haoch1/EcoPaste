@@ -6,6 +6,8 @@ use crate::{ClipboardItemSummary, ContentKind};
 pub struct SearchQuery {
     pub keyword: Option<String>,
     pub kind: Option<ContentKind>,
+    #[serde(default)]
+    pub text_group: bool,
     pub group_id: Option<String>,
     pub source_app_id: Option<String>,
     pub only_favorited: bool,
