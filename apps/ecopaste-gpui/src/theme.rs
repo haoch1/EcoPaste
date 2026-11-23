@@ -1,5 +1,5 @@
-use gpui_kit::{App, Hsla, Window, px, rgba, white};
 use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{px, rgba, white, App, Hsla, Window};
 
 pub(crate) fn apply(window: &mut Window, cx: &mut App) {
     Theme::change(ThemeMode::Light, Some(window), cx);
@@ -12,7 +12,8 @@ pub(crate) fn apply(window: &mut Window, cx: &mut App) {
             0xEDF4FDE8
         } else {
             0xEDF4FDFF
-        }).into();
+        })
+        .into();
         theme.colors.list = rgba(0xFFFFFFBA).into();
         theme.muted = rgba(0xEDF2F9FF).into();
         theme.muted_foreground = rgba(0x4B596BFF).into();
@@ -66,7 +67,6 @@ pub fn parse_hex_rgba(raw: &str) -> Option<(u8, u8, u8, u8)> {
 
 pub fn parse_hex_color(raw: &str) -> Option<Hsla> {
     let (r, g, b, a) = parse_hex_rgba(raw)?;
-    let value =
-        (u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | u32::from(a);
+    let value = (u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | u32::from(a);
     Some(rgba(value).into())
 }

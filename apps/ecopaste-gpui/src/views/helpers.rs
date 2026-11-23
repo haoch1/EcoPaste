@@ -2,11 +2,11 @@ use std::path::Path;
 
 use chrono::{Datelike, Local, TimeZone};
 use ecopaste_core_model::ContentKind;
-use gpui_kit::{ElementId, prelude::*};
 use gpui_kit::component::{
-    Icon, Sizable,
     button::{Button, ButtonVariants},
+    Icon, Sizable,
 };
+use gpui_kit::{prelude::*, ElementId};
 
 pub(super) fn icon_button(
     id: impl Into<ElementId>,

@@ -13,9 +13,7 @@ pub use item::{
     SourceApp, StorageStats,
 };
 pub use query::{SearchPage, SearchQuery};
-pub use settings::{
-    GeneralSettings, PrivacySettings, RetentionSettings, Settings, SyncSettings,
-};
+pub use settings::{GeneralSettings, PrivacySettings, RetentionSettings, Settings, SyncSettings};
 
 /// Generate a time-ordered globally unique identifier (ULID).
 pub fn new_id() -> String {

@@ -8,17 +8,17 @@ mod theme;
 mod views;
 mod win_native;
 
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 
 use ecopaste_core_model::Settings;
 use gpui_kit::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, px, size,
+    px, size, App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
 use raw_window_handle::HasWindowHandle;
 
 use crate::assets::EmbeddedAssets;
-use crate::views::{EcoPasteView, bind_app_keys};
+use crate::views::{bind_app_keys, EcoPasteView};
 
 const PANEL_WIDTH: f32 = 464.;
 const PANEL_HEIGHT: f32 = 716.;
@@ -40,7 +40,9 @@ fn main() {
     settings.retention.max_age_days = defaults.retention.max_age_days;
     settings.retention.max_image_cache_bytes = defaults.retention.max_image_cache_bytes;
     if settings != previous {
-        engine.update_settings(settings).expect("failed to apply EcoPaste limits");
+        engine
+            .update_settings(settings)
+            .expect("failed to apply EcoPaste limits");
     }
     let _ = engine.start_watching();
     let (sys_tx, sys_rx) = mpsc::channel();

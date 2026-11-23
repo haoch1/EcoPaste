@@ -627,9 +627,7 @@ impl SqliteStore {
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         );
 
-        let mut stmt = conn
-            .prepare_cached(&select_sql)
-            .map_err(map_sql_err)?;
+        let mut stmt = conn.prepare_cached(&select_sql).map_err(map_sql_err)?;
         let items = stmt
             .query_map(rusqlite::params_from_iter(&values), row_to_summary)
             .map_err(map_sql_err)?

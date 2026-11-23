@@ -3,7 +3,6 @@ use std::path::Path;
 use ecopaste_core_model::{ClipboardItemSummary, ContentKind};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable,
     attachment::AttachmentMedia,
     empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     h_flex,
@@ -11,9 +10,9 @@ use gpui_kit::component::{
     list::ListItem,
     tag::Tag,
     toolbar::Toolbar,
-    v_flex,
+    v_flex, ActiveTheme, Icon, Sizable,
 };
-use gpui_kit::{AnyElement, Context, Hsla, Visibility, WeakEntity, div, img, list, prelude::*, px};
+use gpui_kit::{div, img, list, prelude::*, px, AnyElement, Context, Hsla, Visibility, WeakEntity};
 
 use crate::assets::{self, ecopaste_icon};
 use crate::theme::{parse_hex_color, parse_hex_rgba};
@@ -31,10 +30,16 @@ impl EcoPasteView {
                     "没有找到匹配的记录",
                 )
             } else if self.only_favorited {
-                (ecopaste_icon(assets::FAVORITES).into_any_element(), "暂无收藏")
+                (
+                    ecopaste_icon(assets::FAVORITES).into_any_element(),
+                    "暂无收藏",
+                )
             } else {
                 (
-                    img(assets::LOGO).size(px(24.)).rounded(px(5.)).into_any_element(),
+                    img(assets::LOGO)
+                        .size(px(24.))
+                        .rounded(px(5.))
+                        .into_any_element(),
                     "暂无剪贴板记录",
                 )
             };
@@ -192,7 +197,11 @@ impl EcoPasteView {
                 ItemAction::Favorite,
                 "favorite",
                 Icon::new(IconName::Star),
-                if item.favorited { "取消收藏" } else { "收藏" },
+                if item.favorited {
+                    "取消收藏"
+                } else {
+                    "收藏"
+                },
                 item.favorited,
             ),
             (

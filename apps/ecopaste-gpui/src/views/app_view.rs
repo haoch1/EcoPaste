@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use ecopaste_core_engine::ClipboardEngine;
 use ecopaste_core_model::{ClipboardItemSummary, ContentKind, CoreError, SearchQuery};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable,
     alert::Alert,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -14,11 +13,11 @@ use gpui_kit::component::{
     separator::Separator,
     status_bar::StatusBar,
     toolbar::{Toolbar, ToolbarGroup},
-    v_flex,
+    v_flex, ActiveTheme, Icon, Sizable,
 };
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, Image, KeyBinding, ListAlignment, ListState,
-    Subscription, Window, WindowControlArea, actions, img, prelude::*, px, transparent_black,
+    actions, img, prelude::*, px, transparent_black, App, Context, Entity, FocusHandle, Focusable,
+    Image, KeyBinding, ListAlignment, ListState, Subscription, Window, WindowControlArea,
 };
 
 use crate::assets::{self, ecopaste_icon};
@@ -111,18 +110,15 @@ impl EcoPasteView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = engine.get_settings();
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索剪贴板、拼音或备注...")
-        });
-        let search_subscription = cx.subscribe(
-            &search_input,
-            |view, input, event: &InputEvent, cx| {
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索剪贴板、拼音或备注..."));
+        let search_subscription =
+            cx.subscribe(&search_input, |view, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.keyword = input.read(cx).value().to_string();
                     view.reset_search(cx);
                 }
-            },
-        );
+            });
         search_input.focus_handle(cx).focus(window, cx);
 
         let mut core_rx = engine.subscribe_events();
@@ -359,10 +355,7 @@ impl EcoPasteView {
         if ix < self.items.len() {
             self.selected_idx = ix;
             self.list_scroll.scroll_to_reveal_item(ix);
-            if self.has_more
-                && ix + 15 >= self.items.len()
-                && self.loaded_limit < MAX_PAGE_LIMIT
-            {
+            if self.has_more && ix + 15 >= self.items.len() && self.loaded_limit < MAX_PAGE_LIMIT {
                 self.loaded_limit = (self.loaded_limit + INITIAL_PAGE_LIMIT).min(MAX_PAGE_LIMIT);
                 self.refresh(cx);
                 return;
@@ -409,10 +402,7 @@ impl EcoPasteView {
         let id = item.id.clone();
         self.selected_idx = ix;
         let outcome = match action {
-            ItemAction::Copy => self
-                .engine
-                .copy_item(&id, false)
-                .map(|()| "已复制到剪贴板"),
+            ItemAction::Copy => self.engine.copy_item(&id, false).map(|()| "已复制到剪贴板"),
             ItemAction::Favorite => self.engine.toggle_favorite(&id).map(|updated| {
                 if updated.favorited {
                     "已加入收藏"
@@ -479,33 +469,30 @@ impl EcoPasteView {
                             ),
                     )
                     .child(
-                        Toolbar::new("window-actions")
-                            .p_0()
-                            .gap(px(2.))
-                            .child(
-                                icon_button(
-                                    "pin-window",
-                                    ecopaste_icon(assets::WINDOW_PIN),
-                                    if self.window_pinned {
-                                        "取消固定窗口"
+                        Toolbar::new("window-actions").p_0().gap(px(2.)).child(
+                            icon_button(
+                                "pin-window",
+                                ecopaste_icon(assets::WINDOW_PIN),
+                                if self.window_pinned {
+                                    "取消固定窗口"
+                                } else {
+                                    "固定窗口"
+                                },
+                                self.window_pinned,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.window_pinned = !view.window_pinned;
+                                win_native::set_always_on_top(view.window_pinned);
+                                view.show_notice(
+                                    if view.window_pinned {
+                                        "窗口已固定置顶"
                                     } else {
-                                        "固定窗口"
+                                        "已取消窗口置顶"
                                     },
-                                    self.window_pinned,
-                                )
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.window_pinned = !view.window_pinned;
-                                    win_native::set_always_on_top(view.window_pinned);
-                                    view.show_notice(
-                                        if view.window_pinned {
-                                            "窗口已固定置顶"
-                                        } else {
-                                            "已取消窗口置顶"
-                                        },
-                                        cx,
-                                    );
-                                })),
-                            ),
+                                    cx,
+                                );
+                            })),
+                        ),
                     ),
             )
             .child(
@@ -529,22 +516,24 @@ impl EcoPasteView {
                                     (false, "history", assets::HISTORY, "历史"),
                                     (true, "favorites", assets::FAVORITES, "收藏"),
                                 ]
-                                .map(|(favorite, id, icon, label)| {
-                                    icon_button(
-                                        id,
-                                        ecopaste_icon(icon),
-                                        label,
-                                        self.only_favorited == favorite,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            if view.only_favorited != favorite {
-                                                view.only_favorited = favorite;
-                                                view.reset_search(cx);
-                                            }
-                                        },
-                                    ))
-                                }),
+                                .map(
+                                    |(favorite, id, icon, label)| {
+                                        icon_button(
+                                            id,
+                                            ecopaste_icon(icon),
+                                            label,
+                                            self.only_favorited == favorite,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |view, _, _, cx| {
+                                                if view.only_favorited != favorite {
+                                                    view.only_favorited = favorite;
+                                                    view.reset_search(cx);
+                                                }
+                                            }),
+                                        )
+                                    },
+                                ),
                             ),
                     )
                     .content(Separator::vertical().h(px(16.)))
@@ -557,25 +546,27 @@ impl EcoPasteView {
                                     (FilterCategory::Image, "image", assets::IMAGES, "图片"),
                                     (FilterCategory::File, "file", assets::FILES, "文件"),
                                 ]
-                                .map(|(filter, id, icon, label)| {
-                                    icon_button(
-                                        id,
-                                        ecopaste_icon(icon),
-                                        label,
-                                        self.filter_category == filter,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            view.filter_category =
-                                                if view.filter_category == filter {
-                                                    FilterCategory::All
-                                                } else {
-                                                    filter
-                                                };
-                                            view.reset_search(cx);
-                                        },
-                                    ))
-                                }),
+                                .map(
+                                    |(filter, id, icon, label)| {
+                                        icon_button(
+                                            id,
+                                            ecopaste_icon(icon),
+                                            label,
+                                            self.filter_category == filter,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |view, _, _, cx| {
+                                                view.filter_category =
+                                                    if view.filter_category == filter {
+                                                        FilterCategory::All
+                                                    } else {
+                                                        filter
+                                                    };
+                                                view.reset_search(cx);
+                                            }),
+                                        )
+                                    },
+                                ),
                             ),
                     ),
             )

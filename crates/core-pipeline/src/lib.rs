@@ -382,7 +382,10 @@ fn check_privacy_and_limits(payload: &IncomingPayload, settings: &Settings) -> O
     let max_payload_bytes = settings.privacy.max_payload_bytes;
     let max_image_bytes = settings.privacy.max_image_bytes;
     if max_image_bytes > 0
-        && payload.image_bytes.as_ref().is_some_and(|image| image.len() as u64 > max_image_bytes)
+        && payload
+            .image_bytes
+            .as_ref()
+            .is_some_and(|image| image.len() as u64 > max_image_bytes)
     {
         return Some(SkipReason::ExceedsSizeLimit);
     }
@@ -584,11 +587,14 @@ mod tests {
     use ecopaste_core_model::SourceApp;
     use ecopaste_platform_api::MockPlatform;
     use image::{Rgba, RgbaImage};
-    use tempfile::{NamedTempFile, tempdir};
+    use tempfile::{tempdir, NamedTempFile};
 
     #[test]
     fn collapsed_preview_and_change_count_guard_work() {
-        assert_eq!(build_collapsed_preview("  hello\n\t world  ", 20), "hello world");
+        assert_eq!(
+            build_collapsed_preview("  hello\n\t world  ", 20),
+            "hello world"
+        );
         assert_eq!(build_collapsed_preview("abcdef", 4), "abcd…");
         assert_eq!(build_collapsed_preview("   \n\t  ", 10), "");
 

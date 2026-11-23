@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{AssetSource, Image, Result, SharedString, assets::Assets};
+use gpui_kit::{assets::Assets, AssetSource, Image, Result, SharedString};
 
 gpui_kit::assets::icon_assets!(ClipboardIcons, [Trash]);
 
@@ -17,13 +17,34 @@ pub(crate) const RECORD_PIN: &str = "icons/ph-push-pin-bold.svg";
 
 const ECOPASTE_ASSETS: [(&str, &[u8]); 8] = [
     (LOGO, include_bytes!("../../../assets/icons/logo.png")),
-    (HISTORY, include_bytes!("../../../assets/icons/lets-widget.svg")),
-    (FAVORITES, include_bytes!("../../../assets/icons/lets-star.svg")),
-    (TEXT, include_bytes!("../../../assets/icons/lets-file-dock.svg")),
-    (IMAGES, include_bytes!("../../../assets/icons/lets-img-box.svg")),
-    (FILES, include_bytes!("../../../assets/icons/lets-folder-file-alt.svg")),
-    (WINDOW_PIN, include_bytes!("../../../assets/icons/lets-pin.svg")),
-    (RECORD_PIN, include_bytes!("../../../assets/icons/ph-push-pin-bold.svg")),
+    (
+        HISTORY,
+        include_bytes!("../../../assets/icons/lets-widget.svg"),
+    ),
+    (
+        FAVORITES,
+        include_bytes!("../../../assets/icons/lets-star.svg"),
+    ),
+    (
+        TEXT,
+        include_bytes!("../../../assets/icons/lets-file-dock.svg"),
+    ),
+    (
+        IMAGES,
+        include_bytes!("../../../assets/icons/lets-img-box.svg"),
+    ),
+    (
+        FILES,
+        include_bytes!("../../../assets/icons/lets-folder-file-alt.svg"),
+    ),
+    (
+        WINDOW_PIN,
+        include_bytes!("../../../assets/icons/lets-pin.svg"),
+    ),
+    (
+        RECORD_PIN,
+        include_bytes!("../../../assets/icons/ph-push-pin-bold.svg"),
+    ),
 ];
 
 pub(crate) fn ecopaste_icon(path: &'static str) -> Icon {
@@ -51,7 +72,9 @@ impl AssetSource for EmbeddedAssets {
             }
         }
         entries.extend(
-            ECOPASTE_ASSETS.iter().filter(|(name, _)| name.starts_with(path))
+            ECOPASTE_ASSETS
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::from(*name)),
         );
         Ok(entries)
@@ -74,7 +97,12 @@ pub(crate) fn load_source_icon(path: &str) -> Option<Arc<Image>> {
     let icon = file_icon_provider::get_file_icon(path, 32).ok()?;
     let mut png = Vec::new();
     PngEncoder::new(&mut png)
-        .write_image(&icon.pixels, icon.width, icon.height, ColorType::Rgba8.into())
+        .write_image(
+            &icon.pixels,
+            icon.width,
+            icon.height,
+            ColorType::Rgba8.into(),
+        )
         .ok()?;
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }

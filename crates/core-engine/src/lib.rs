@@ -669,7 +669,10 @@ mod tests {
         assert_eq!(engine.storage_stats().unwrap().active_item_count, 1);
 
         assert!(engine.delete_item(&item.id).unwrap());
-        assert!(matches!(engine.toggle_pin(&item.id), Err(CoreError::NotFound(_))));
+        assert!(matches!(
+            engine.toggle_pin(&item.id),
+            Err(CoreError::NotFound(_))
+        ));
         assert_eq!(engine.storage_stats().unwrap().active_item_count, 0);
     }
 }

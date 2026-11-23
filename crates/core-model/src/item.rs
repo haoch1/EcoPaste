@@ -112,7 +112,10 @@ impl ClipboardItem {
             first_file_path: self.file_paths.first().cloned(),
             source_app_name: self.source_app.as_ref().map(|a| a.name.clone()),
             source_app_id: self.source_app.as_ref().map(|a| a.app_id.clone()),
-            source_app_path: self.source_app.as_ref().and_then(|a| a.process_path.clone()),
+            source_app_path: self
+                .source_app
+                .as_ref()
+                .and_then(|a| a.process_path.clone()),
             note: self.note.clone(),
             pinned: self.pinned,
             favorited: self.favorited,

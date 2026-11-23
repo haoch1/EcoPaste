@@ -15,40 +15,40 @@ mod imp {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-    use std::sync::{OnceLock, mpsc};
+    use std::sync::{mpsc, OnceLock};
 
     use raw_window_handle::RawWindowHandle;
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND,
+        GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HINSTANCE, HWND,
         LPARAM, LRESULT, POINT, WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-        RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
     };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT,
     };
     use windows::Win32::UI::Shell::{
-        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
-        HICON, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MF_CHECKED, MF_SEPARATOR,
-        MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
-        SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-        SetForegroundWindow, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+        IsWindowVisible, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+        SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HICON,
+        HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW,
+        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
         WM_RBUTTONUP, WM_SETICON, WM_USER, WNDCLASSW,
     };
-    use windows::core::PCWSTR;
 
     const HOTKEY_ID: i32 = 0xEC01;
     const VK_Q: u32 = 0x51;
@@ -114,14 +114,8 @@ mod imp {
             {
                 return false;
             }
-            let exists = RegQueryValueExW(
-                key,
-                PCWSTR(value.as_ptr()),
-                None,
-                None,
-                None,
-                None,
-            ) == ERROR_SUCCESS;
+            let exists = RegQueryValueExW(key, PCWSTR(value.as_ptr()), None, None, None, None)
+                == ERROR_SUCCESS;
             let _ = RegCloseKey(key);
             exists
         }
@@ -154,8 +148,7 @@ mod imp {
                     data.as_ptr() as *const u8,
                     data.len() * size_of::<u16>(),
                 );
-                RegSetValueExW(key, PCWSTR(value.as_ptr()), 0, REG_SZ, Some(bytes))
-                    == ERROR_SUCCESS
+                RegSetValueExW(key, PCWSTR(value.as_ptr()), 0, REG_SZ, Some(bytes)) == ERROR_SUCCESS
             } else {
                 let status = RegDeleteValueW(key, PCWSTR(value.as_ptr()));
                 status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND
