@@ -3,10 +3,10 @@ Copyright 2026 haoch1
 
 基于 ayangweb/EcoPaste 的 NSGo 重构分支，由 EcoPaste 贡献者提供。
 上游版本 https://github.com/ayangweb/EcoPaste/tree/7c32f6855022f6353c07a9915816aed42196a507
-Apache License 2.0，见 LICENSE。沿用应用图标，改编数据库、分类与敏感内容识别逻辑。
+Apache License 2.0，见 LICENSE。沿用应用图标、界面文案与展示模型，改编数据库、分组、采集、偏好和备份逻辑。
 Windows 系统集成、界面、采集流程与构建方式在本仓库单独维护。
 
-原项目的图标署名保留如下（不代表本版本包含以下所有图标）。
+原项目图标署名如下。Windows 客户端通过 NSGo 渲染 SVG，未改变图标作品。
 EcoPaste third-party icon attributions
 
 Lets Icons
@@ -24,6 +24,53 @@ Tabler Icons
 - Used for: the clipboard panel's functional icons, redistributed as SVG data
   through github.com/ayangweb/nsgo-iconify/icons/tabler.
 - Changes: rendered to template NSImage at runtime; no icon artwork modified.
+
+Tabler Icons license
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Kubai icons (empty states)
+https://github.com/nsgo-dev/nsgo-icons-kubai
+MIT License
+
+Copyright (c) 2026 ONEO
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 NSGo
 Copyright 2026 ONEO <https://oneo.me>

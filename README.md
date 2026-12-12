@@ -1,58 +1,65 @@
 <div align="center">
-  <img src="cmd/ecopaste/Icon.png" alt="EcoPaste" width="72" />
+  <img src="cmd/ecopaste/Icon.png" width="72" alt="EcoPaste" />
 
-# EcoPaste
+# EcoPaste for Windows
 
-Windows 原生剪贴板管理工具 · Go + NSGo · 本地存储
+在当前应用旁检索、预览和粘贴复制过的内容。
 
-[构建与验证](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml) · [上游项目](https://github.com/ayangweb/EcoPaste) · [许可证](LICENSE)
+[Windows 构建](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain) · [上游 2.0 源码](https://github.com/ayangweb/EcoPaste/tree/7c32f6855022f6353c07a9915816aed42196a507) · [许可证](LICENSE)
 </div>
 
 ## 开始使用
 
-当前是 **2.0 Windows 开发版**。从 [GitHub Actions](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml) 最近一次成功的构建中下载适合电脑的制品。Intel 和 AMD 电脑选 `EcoPaste-windows-x64`，Windows on Arm 电脑选 `EcoPaste-windows-arm64`。解压到一个有写入权限的独立文件夹，运行 `EcoPaste.exe`。
+当前为 **2.0 Windows 开发版**。在 [GitHub Actions](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain) 中打开最近一次成功的 `main` 构建，在 Artifacts 下载对应架构的压缩包。Intel 或 AMD 电脑选 `EcoPaste-windows-x64`，Windows on Arm 选 `EcoPaste-windows-arm64`。解压后运行 `EcoPaste.exe`。程序未签名。
 
-旧版 Release 仍保留，和这一版的数据库结构不同。**请勿覆盖旧目录或把旧数据库改名后直接使用。** 本版不会自动迁移旧数据。
+1. 像平常一样复制几段文字、图片或本地文件。
+2. 在目标应用中按 **Alt+C**。输入关键词，或在顶部切换全部、收藏和自建分组。漏斗按钮可以在当前范围内继续按类型筛选。
+3. 用方向键选择记录，按 **Enter** 或双击粘贴。右键可以复制、加备注、置顶、移动到分组或删除。
+4. 按 **Alt+X** 打开设置。可以更改快捷键、显示密度、采集优先级、来源应用规则及历史保留策略。
 
-复制内容后，按 **Alt+Q** 唤起面板。输入关键词，选中记录后按回车粘贴。点击托盘图标也可以打开面板，右键可打开数据目录、查看关于信息或退出。
+如果目标窗口已经关闭、焦点变化或 Windows 拒绝模拟粘贴，请在目标窗口手动粘贴。托盘菜单可以暂停采集、读取当前剪贴板或退出。再次运行打包程序会唤回已有窗口。
 
-## 面板
+## 常用操作
 
-- 左侧切换历史和收藏，右侧按文本、图片或文件筛选。再次点击当前类别取消筛选。
-- 鼠标移到记录上可复制、收藏、置顶或删除。固定窗口后，切换应用时面板保持可见。
-- 支持纯文本、带纯文本表示的 HTML 和 RTF、PNG、常见 DIB 位图以及本地文件列表。文本可识别链接、邮箱、路径和颜色。
-- 相同内容重复复制时更新原记录，保留收藏与置顶状态。搜索使用 SQLite FTS5，一两个字也能查找。
-
-| 操作 | 快捷键 |
+| 快捷键 | 功能 |
 | --- | --- |
-| 显示或隐藏 | Alt+Q |
-| 聚焦搜索框 | Ctrl+F 或 Ctrl+K |
-| 切换记录 | 方向键上下、Page Up、Page Down |
-| 粘贴 | Enter 或双击 |
-| 粘贴为纯文本 | Shift+Enter |
-| 收藏或取消收藏 | Ctrl+D |
-| 置顶或取消置顶 | Ctrl+P |
-| 删除选中记录 | Ctrl+Delete |
-| 清空搜索词，再按隐藏 | Esc |
+| Alt+C / Alt+X | 唤起剪贴板 / 打开设置 |
+| Ctrl+F / Ctrl+K | 聚焦搜索 / 查看快捷键 |
+| ↑、↓、Page Up、Page Down | 移动选中项 |
+| 空格 / Ctrl+空格 | 切换预览。输入搜索词后，普通空格用于分词 |
+| Enter / Shift+Enter | 原格式粘贴 / 纯文本粘贴 |
+| Ctrl+1 至 Ctrl+0 | 按当前可见顺序粘贴第 1 至第 10 条 |
+| Ctrl+C / Ctrl+O | 搜索框为空时复制记录 / 打开链接或定位文件 |
+| Ctrl+D / Ctrl+T | 收藏记录 / 置顶记录 |
+| Ctrl+P | 固定窗口 |
+| Ctrl+M / Ctrl+N | 编辑备注 / 新建分组 |
+| Ctrl+Delete | 删除记录。请先取消收藏或置顶 |
+| Esc | 依次关闭弹层或预览、清空搜索、隐藏面板 |
 
-如果目标窗口已关闭、焦点变化或权限不允许自动粘贴，请在目标应用中手动粘贴。Windows 11 22H2 及以上使用系统支持的 Acrylic 材质，系统不支持时采用浅色背景。
+## 数据与隐私
 
-## 存储与隐私
+数据保存在当前用户的 `%LOCALAPPDATA%\EcoPaste\2.0\`。可在「设置 → 数据」打开目录。升级时先退出再替换程序。**旧版数据库不会自动迁移，请保留旧数据，勿用旧数据库覆盖新目录。**
 
-程序目录下的 `ecopaste.db` 保存记录、检索索引和来源应用图标，`images/` 保存截图原图与缩略图。SQLite 运行时可能生成 `-wal` 和 `-shm` 文件。复制文件时仅记录路径，删除记录不会删除用户原文件。备份前请从托盘退出，再一起复制数据库和图片目录。
+- `ecopaste.db` 保存历史、分组、来源、备注和检索索引。SQLite 在运行时可能创建 WAL 和共享内存文件。
+- `images\` 保存剪贴板图片和缩略图。复制文件时只记录本地路径和检索信息。原文件被移动或删除后，历史无法还原其内容。删除历史不会删除原文件。
+- `settings.json` 保存偏好设置。选择记住窗口位置后，位置另存于 `window.json`。
+- 默认按文件、图片、HTML、RTF、纯文本的优先级采集。文本默认上限 4 MiB，图片默认上限 100 MiB。单次读取另有 128 MiB 上限和图片像素限制。历史默认不限条数和时长，可在「设置 → 剪贴板」调整。清除历史和定期清理都会保留收藏与置顶项。
+- 本地历史未加密。默认遮盖检测到的部分密钥，遮盖仅改变显示。需要减少留存时，请把「敏感内容处理」设为「不记录」，并按需限制来源应用。同名 EXE 共用一条规则。识别可能遗漏，请勿依赖它拦截所有敏感内容。
+- 「设置 → 数据」可导出 Windows 版 `.ecopastebak`。设置密码可加密备份，留空则生成明文备份。导入只合并缺少的记录、分组和图片，保留当前设置与来源规则。备份不含文件原件。请妥善保管备份和密码。
 
-历史条数、保存天数、图片总量默认不限。单个文件或剪贴板内容上限为 50 MiB，另有限制异常图片尺寸的保护。请留意剩余磁盘空间。
+## 实现与验证
 
-程序会跳过带排除标记的剪贴板内容、部分密码管理器和可识别的密钥。识别规则无法覆盖全部敏感内容，数据库与图片以未加密形式保存在本机。请妥善保护程序目录。
+以 [ayangweb/EcoPaste 的 NSGo 重写分支](https://github.com/ayangweb/EcoPaste/commit/7c32f6855022f6353c07a9915816aed42196a507) 为移植基准。Windows 客户端用 Go、NSGo、Win32 和 SQLite FTS5，使用系统窗口、菜单、托盘与剪贴板事件。材质和阴影由 Windows 版本与桌面设置决定。富文本在预览中显示文字，粘贴时保留已采集的格式。备份格式限定本 Windows 版使用。
 
-## 开发与验证
+| 目录 | 职责 |
+| --- | --- |
+| `cmd/ecopaste` | 程序入口与图标 |
+| `internal/app`、`internal/presentation` | 窗口、交互、预览与显示模型 |
+| `internal/native` | 剪贴板、窗口区域、焦点、文件定位和登录启动 |
+| `internal/clipboard`、`internal/capture`、`internal/sourceapp` | 内容解析、采集顺序、图片管理和应用策略 |
+| `internal/database`、`internal/backup` | 搜索、去重、清理与备份合并 |
+| `internal/settings`、`internal/i18n` | 偏好与中英文界面 |
 
-- `cmd/ecopaste` 启动入口与嵌入式图标
-- `internal/app` NSGo 面板、事件和后台任务
-- `internal/native` Windows 剪贴板通知、格式转换、来源图标和焦点交还
-- `internal/clipboard` 采集策略、去重与图片管理
-- `internal/database` SQLite 存储与检索
+[Windows 工作流](.github/workflows/ci.yml) 使用 GitHub 托管的 Windows runner，执行格式及依赖检查、静态分析、测试和[打包脚本](scripts/build.ps1)。窗口截图使用临时数据库和样例内容，保存在 `EcoPaste-panel` 制品中。x64 成品会实际启动并验证重启，ARM64 仅交叉构建和检查 PE 信息。
 
-在 Windows 构建环境使用 Go 1.27.5 和 PowerShell 7.3 或更新版本。构建命令和验证步骤见 [CI 工作流](.github/workflows/ci.yml) 和 [打包脚本](scripts/build.ps1)。流水线产出两种架构的单文件程序，不会自动创建 Release。
-
-本项目基于 [EcoPaste 2.0 的 NSGo 重构分支](https://github.com/ayangweb/EcoPaste/tree/7c32f6855022f6353c07a9915816aed42196a507) 移植。Windows 界面和平台适配独立实现，使用 Direct2D、DirectWrite 和 Win32，无需 WebView2。采用 Apache-2.0 许可证，第三方归属见 [NOTICE](NOTICE)。
+基于 Apache-2.0 发布。上游及第三方署名见 [NOTICE](NOTICE)。
