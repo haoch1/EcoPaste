@@ -212,3 +212,37 @@ func TestKeyboardPagination(t *testing.T) {
 	})
 	ui.WaitFor(last, panelTimeout)
 }
+
+func TestPreviewTracksSelectionAndClipping(t *testing.T) {
+	ui := testPanel(t, 24)
+	p := ui.panel
+	ui.Focus("label:搜索剪贴板")
+	ui.Key("ctrl+space")
+	showing := func(text string) bool {
+		v := p.previewValue.Get()
+		return p.preview.Visible() && v != nil && v.text == text
+	}
+	ui.WaitUntil(panelTimeout, func() bool { return showing("示例记录 001") })
+	before := p.previewAnchor
+	ui.Key("down")
+	ui.WaitUntil(panelTimeout, func() bool { return showing("示例记录 002") && p.previewAnchor.Origin.Y > before.Origin.Y })
+	ui.ScrollTo("id:history-list", core.Point{Y: 700})
+	ui.WaitUntil(panelTimeout, func() bool { return p.previewing && !p.preview.Visible() })
+	ui.ScrollTo("id:history-list", core.Point{})
+	ui.WaitUntil(panelTimeout, func() bool { return showing("示例记录 002") })
+	ui.Key("escape")
+	ui.WaitUntil(panelTimeout, func() bool { return !p.previewing && !p.preview.Visible() && p.previewValue.Get() == nil })
+}
+
+func TestPreviewAnchorUsesOnlyVisibleHeight(t *testing.T) {
+	panel := core.Bounds{Origin: core.Point{X: -440, Y: 90}, Size: core.Size{Width: 420, Height: 612}}
+	viewport := core.Bounds{Origin: core.Point{Y: 97}, Size: core.Size{Height: 481}}
+	for _, tc := range []struct{ y, h, top, height core.Points }{
+		{20, 77, 0, 0}, {84, 97, 187, 84}, {175, 98, 265, 98}, {550, 98, 640, 28}, {578, 73, 0, 0},
+	} {
+		r, ok := visibleAnchor(panel, viewport, core.Bounds{Origin: core.Point{Y: tc.y}, Size: core.Size{Height: tc.h}})
+		if ok != (tc.height > 0) || r.Origin.Y != tc.top || r.Size.Height != tc.height || (ok && (r.Origin.X != -440 || r.Size.Width != 420)) {
+			t.Errorf("row %+v, anchor %+v, visible %t", tc, r, ok)
+		}
+	}
+}

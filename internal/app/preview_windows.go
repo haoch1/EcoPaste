@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ type previewContent struct {
 }
 
 func (p *panel) togglePreview() {
-	if p.preview.Visible() {
+	if p.previewing {
 		p.closePreview()
 		return
 	}
@@ -32,18 +33,75 @@ func (p *panel) togglePreview() {
 		p.preview = desktop.OpenPanel(p.cx, desktop.PanelOptions{Width: 390, Height: 320,
 			NoActivate: true, Material: desktop.WindowMaterialAcrylic}, p.previewView)
 	}
-	frame := desktop.Frame(p.surface)
-	index := p.selected.Get() - p.first
-	mid := frame.Y + min(max(116+core.Points(index)*64, 100), max(100, frame.Height-36))
-	anchor := core.Bounds{Origin: core.Point{X: frame.X - 8, Y: mid}, Size: core.Size{Width: frame.Width + 16}}
-	if err := p.preview.ShowAt(anchor, core.PlaceRight); err != nil {
-		p.notice(tr("无法打开预览", "Cannot show preview"))
-		return
+	p.previewing = true
+	if i := p.selected.Get(); i < p.first || i > p.last {
+		p.list.ScrollToIndexAt(i, .5, 0, false)
 	}
 	p.updatePreview()
 }
 
+// Anchor to the visible part of a variable-height row, in desktop points.
+// The driver chooses the side and clamps to the monitor's work area.
+func visibleAnchor(panel, viewport, row core.Bounds) (core.Bounds, bool) {
+	top := max(viewport.Origin.Y, row.Origin.Y)
+	bottom := min(viewport.Origin.Y+viewport.Size.Height, row.Origin.Y+row.Size.Height)
+	if top >= bottom || panel.Size.Width <= 0 {
+		return core.Bounds{}, false
+	}
+	return core.Bounds{Origin: core.Point{X: panel.Origin.X, Y: panel.Origin.Y + top}, Size: core.Size{Width: panel.Size.Width, Height: bottom - top}}, true
+}
+
+// Scroll, layout and selection can change together. Read the committed
+// geometry once, independently of image loading and without taking focus.
+func (p *panel) trackPreview() {
+	if !p.previewing || p.placingPreview {
+		return
+	}
+	p.placingPreview = true
+	p.cx.Post(func() {
+		p.placingPreview = false
+		if !p.previewing || p.preview.Closed() {
+			return
+		}
+		frame := desktop.Frame(p.surface)
+		box := core.Bounds{Origin: core.Point{X: frame.X, Y: frame.Y}, Size: core.Size{Width: frame.Width, Height: frame.Height}}
+		viewport, mounted := p.list.Bounds()
+		var row core.Bounds
+		if ref := p.rows[p.current()]; ref != nil {
+			row, _ = ref.Bounds()
+		}
+		anchor, ok := visibleAnchor(box, viewport, row)
+		if !mounted || !ok {
+			if p.preview.Visible() {
+				p.preview.Hide()
+			}
+			return
+		}
+		var err error
+		if !p.preview.Visible() {
+			err = p.preview.ShowAt(anchor, core.PlaceRight)
+		} else if p.previewAnchor != anchor {
+			err = p.preview.MoveTo(anchor, core.PlaceRight)
+		}
+		if err != nil {
+			p.closePreview()
+			p.notice(tr("无法打开预览", "Cannot show preview"))
+			return
+		}
+		p.previewAnchor = anchor
+	})
+}
+
+func (p *panel) cancelPreviewLoad() {
+	if p.cancelPreview != nil {
+		p.cancelPreview()
+		p.cancelPreview = nil
+	}
+}
+
 func (p *panel) closePreview() {
+	p.previewing = false
+	p.cancelPreviewLoad()
 	p.previewRequest++
 	if p.preview.Visible() {
 		p.preview.Hide()
@@ -56,12 +114,20 @@ func (p *panel) updatePreview() {
 		p.closePreview()
 		return
 	}
+	p.trackPreview()
+	p.cancelPreviewLoad()
+	ctx, cancel := context.WithCancel(p.app.ctx)
+	p.cancelPreview = cancel
 	p.previewRequest++
 	token := p.previewRequest
 	p.previewValue.Set(nil)
 	redact := p.app.config.GetUntracked().Clipboard.Sensitive.RedactsSecrets()
 	p.app.jobs.Go(func() {
-		item, err := p.app.store.DB.FindByID(p.app.ctx, id)
+		defer cancel()
+		item, err := p.app.store.DB.FindByID(ctx, id)
+		if ctx.Err() != nil {
+			return
+		}
 		data := &previewContent{title: tr("无法加载预览", "Preview unavailable")}
 		if err == nil && item != nil {
 			data.title = presentation.TypeName(string(item.Kind), string(value(item.SubKind)))
@@ -91,7 +157,7 @@ func (p *panel) updatePreview() {
 			data.text = previewExcerpt(data.text)
 		}
 		p.cx.Post(func() {
-			if token == p.previewRequest && p.preview.Visible() && p.current() == id {
+			if token == p.previewRequest && p.previewing && p.current() == id {
 				p.previewValue.Set(data)
 			}
 		})

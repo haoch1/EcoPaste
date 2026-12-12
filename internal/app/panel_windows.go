@@ -28,6 +28,10 @@ type panel struct {
 	sheet                        *core.Signal[*prompt]
 	preview                      *desktop.Window
 	previewScope                 *core.Scope
+	previewing, placingPreview   bool
+	previewAnchor                core.Bounds
+	rows                         map[string]*core.Ref
+	cancelPreview                context.CancelFunc
 	previewValue                 *core.Signal[*previewContent]
 	previewRequest, groupRequest uint64
 	menus                        int
@@ -47,7 +51,7 @@ type panel struct {
 }
 
 func newPanel(cx *core.Scope, a *Application) *panel {
-	return &panel{cx: cx, app: a, clock: core.NewSignal(cx, time.Now()),
+	return &panel{cx: cx, app: a, rows: make(map[string]*core.Ref), clock: core.NewSignal(cx, time.Now()),
 		group: core.NewSignal(cx, ""), groups: core.NewSignalFunc(cx, []database.Group{}, nil),
 		sheet: core.NewSignal(cx, (*prompt)(nil)), previewValue: core.NewSignal(cx, (*previewContent)(nil)), query: core.NewSignal(cx, ""), filter: core.NewSignal(cx, ""),
 		favorite: core.NewSignal(cx, false), pinned: core.NewSignal(cx, false),
@@ -75,7 +79,7 @@ func (p *panel) render(cx *core.Scope) core.Node {
 		switch {
 		case p.sheet.Get() != nil:
 			p.dismiss()
-		case p.preview.Visible():
+		case p.previewing:
 			p.closePreview()
 		case p.query.Get() != "":
 			p.searchFor("")
@@ -279,7 +283,7 @@ func (p *panel) fetch(more, keep bool) {
 				}
 			}
 			p.page.Set(&next)
-			if !more && p.preview.Visible() {
+			if !more && p.previewing {
 				p.updatePreview()
 			}
 			if !more && len(next.Items) > 0 {
@@ -425,7 +429,7 @@ func (p *panel) hide() {
 func (p *panel) selectRow(index int) {
 	if p.selected.Get() != index {
 		p.selected.Set(index)
-		if p.preview.Visible() {
+		if p.previewing {
 			p.updatePreview()
 		}
 	}

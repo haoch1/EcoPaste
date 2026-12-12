@@ -87,6 +87,7 @@ func (p *panel) shape(cx *core.Scope) {
 			return
 		}
 		frame := desktop.Frame(cx)
+		p.trackPreview()
 		next := geometry{handle.Handle, cx.Env().PixelRatio(), frame.Width, frame.Height}
 		if next != last && native.ClipPanel(next.hwnd, next.ratio, navHeight, navGap, panelRadius) {
 			last = next
@@ -260,7 +261,7 @@ func (p *panel) header(c colors) core.Node {
 }
 
 func (p *panel) history(c colors) core.Node {
-	return core.List{Ref: &p.list, Class: "flex-1", Gap: 10, EstimatedSize: 56,
+	return core.List{Ref: &p.list, TestID: "history-list", Class: "flex-1", Gap: 10, EstimatedSize: 56,
 		Count: func() int { return len(p.page.Get().Items) },
 		Key:   func(i int) any { return p.page.Get().Items[i].ID },
 		Row: func(cx *core.Scope, row core.ListRow) core.Node {
@@ -269,11 +270,23 @@ func (p *panel) history(c colors) core.Node {
 				if i < 0 || i >= len(items) {
 					return core.View{}
 				}
-				return p.row(c, items[i], i)
+				// A List recycles its mounted views. Key anchors by the current
+				// record, and never retain a ref after that row is unmounted.
+				item := items[i]
+				ref := &core.Ref{}
+				p.rows[item.ID] = ref
+				cx.Cleanup(func() {
+					if p.rows[item.ID] == ref {
+						delete(p.rows, item.ID)
+					}
+				})
+				return core.View{Ref: ref, OnLayout: func(core.Bounds) { p.trackPreview() }, Children: []core.Node{p.row(c, item, i)}}
 			})
 		},
 		Empty: p.empty(c), OnLoadMore: p.more, LoadMoreThreshold: 1,
+		OnScroll: func(core.ScrollEvent) { p.trackPreview() },
 		OnViewableItemsChange: func(rows core.ViewableItems) {
+			p.trackPreview()
 			if n := len(rows.Viewable); n > 0 {
 				p.first = rows.Viewable[0].Index
 				p.last = rows.Viewable[n-1].Index
