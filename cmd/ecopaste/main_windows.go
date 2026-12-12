@@ -11,6 +11,7 @@ import (
 	"github.com/haoch1/EcoPaste/internal/app"
 	"github.com/haoch1/EcoPaste/internal/native"
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 //go:embed Icon.png
@@ -26,23 +27,26 @@ func dataRoot() (string, error) {
 }
 
 func main() {
-	release, err := native.SingleInstance()
-	if err != nil {
-		native.Dialog(err.Error())
-		return
+	// NSGo claims the packaged app ID before mounting. A second launch
+	// delivers OnReopen to the first process and never opens its database.
+	var running *app.Application
+	nsgo.Run(func(cx *core.Scope) {
+		root, err := dataRoot()
+		if err != nil {
+			native.Dialog("无法定位 Windows 本地应用数据目录。")
+			cx.Quit()
+			return
+		}
+		running, err = app.New(root, icon)
+		if err != nil {
+			native.Dialog("无法初始化 EcoPaste 数据目录。请检查磁盘空间和访问权限。\n\n" + err.Error())
+			cx.Quit()
+			return
+		}
+		running.Background = slices.Contains(os.Args[1:], "--background")
+		running.Run(cx)
+	}, nsgo.HideDock())
+	if running != nil {
+		running.Close()
 	}
-	defer release()
-	root, err := dataRoot()
-	if err != nil {
-		native.Dialog("无法定位 Windows 本地应用数据目录。")
-		return
-	}
-	a, err := app.New(root, icon)
-	if err != nil {
-		native.Dialog("无法初始化 EcoPaste 数据目录。请检查磁盘空间和访问权限。\n\n" + err.Error())
-		return
-	}
-	defer a.Close()
-	a.Background = slices.Contains(os.Args[1:], "--background")
-	nsgo.Run(a.Run, nsgo.HideDock())
 }

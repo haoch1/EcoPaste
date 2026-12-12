@@ -74,6 +74,7 @@ func (a *Application) Run(cx *core.Scope) {
 	initial := a.preferences.Snapshot()
 	initial.General.AutoStart = native.AutoStart()
 	a.mount(cx, initial)
+	desktop.OnReopen(cx, a.show)
 	desktop.OnQuitRequest(cx, func(*desktop.QuitRequest) {
 		if a.window.Visible() {
 			a.rememberPosition()

@@ -42,7 +42,7 @@ func TestPackagedWindows(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", local)
 	dbPath := filepath.Join(local, "EcoPaste", "2.0", "ecopaste.db")
 
-	runPackaged(t, exe, work)
+	runPackaged(t, exe, work, false)
 	// Check the header before database.Open, which can create an empty DB.
 	f, err := os.Open(dbPath)
 	if err != nil {
@@ -67,7 +67,7 @@ func TestPackagedWindows(t *testing.T) {
 		t.Fatal(insertErr)
 	}
 
-	runPackaged(t, exe, work)
+	runPackaged(t, exe, work, true)
 	if _, err := os.Stat(filepath.Join(work, "ecopaste.db")); !os.IsNotExist(err) {
 		t.Fatal("程序不应在工作目录写数据库", err)
 	}
@@ -85,10 +85,13 @@ func TestPackagedWindows(t *testing.T) {
 // NSGo v0.5.0 uses two top-level NsgoWindow HWNDs: a hidden primary
 // with WS_CAPTION, and the WS_POPUP clipboard panel. Closing only the
 // panel leaves the tray process running. Target only our own child PID.
-func runPackaged(t *testing.T, exe, work string) {
+func runPackaged(t *testing.T, exe, work string, background bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	cmd := exec.CommandContext(ctx, exe)
+	if background {
+		cmd.Args = append(cmd.Args, "--background")
+	}
 	cmd.Dir = work
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -109,6 +112,7 @@ func runPackaged(t *testing.T, exe, work string) {
 	const wmClose = 0x0010
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()
+	handoff := false
 	for {
 		select {
 		case err := <-done:
@@ -135,10 +139,22 @@ func runPackaged(t *testing.T, exe, work string) {
 				panel = hwnd
 			}
 		}
+		if root != 0 && background && !handoff {
+			if panel != 0 && windows.IsWindowVisible(windows.HWND(panel)) {
+				t.Fatal("后台启动意外显示面板")
+			}
+			other := exec.CommandContext(ctx, exe)
+			other.Dir = work
+			if err := other.Run(); err != nil {
+				t.Fatal("第二次启动应唤回原进程", err)
+			}
+			handoff = true
+			continue
+		}
 		if root == 0 || panel == 0 || !windows.IsWindowVisible(windows.HWND(panel)) {
 			continue
 		}
-		t.Logf("已启动成品，根窗口 %#x，面板 %#x", root, panel)
+		t.Logf("已启动成品，根窗口 %#x，面板 %#x，二次唤回 %v", root, panel, handoff)
 		if ok, _, err := post.Call(root, wmClose, 0, 0); ok == 0 {
 			t.Fatal(err)
 		}

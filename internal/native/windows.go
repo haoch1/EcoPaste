@@ -3,7 +3,6 @@
 package native
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -203,20 +202,4 @@ func Confirm(title, detail string) bool {
 	selection, err := windows.MessageBox(0, text, caption, windows.MB_OKCANCEL|windows.MB_DEFBUTTON2|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
 	const idOK = 1
 	return err == nil && selection == idOK
-}
-
-// One capture service per interactive Windows session, including portable copies.
-func SingleInstance() (func(), error) {
-	name, _ := windows.UTF16PtrFromString("Local\\haoch1.EcoPaste.NSGo")
-	handle, err := windows.CreateMutex(nil, false, name)
-	if err != nil {
-		if handle != 0 {
-			windows.CloseHandle(handle)
-		}
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			return nil, errors.New("EcoPaste 已在运行，请使用 Alt+Q 唤起。")
-		}
-		return nil, err
-	}
-	return func() { windows.CloseHandle(handle) }, nil
 }
