@@ -42,7 +42,7 @@ func TestPackagedWindows(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", local)
 	dbPath := filepath.Join(local, "EcoPaste", "2.0", "ecopaste.db")
 
-	runPackaged(t, exe, work, false)
+	runPackaged(t, exe, work, false, nil)
 	// Check the header before database.Open, which can create an empty DB.
 	f, err := os.Open(dbPath)
 	if err != nil {
@@ -67,7 +67,9 @@ func TestPackagedWindows(t *testing.T) {
 		t.Fatal(insertErr)
 	}
 
-	runPackaged(t, exe, work, true)
+	runPackaged(t, exe, work, true, func(ctx context.Context) {
+		checkExternalCapture(t, ctx, dbPath)
+	})
 	if _, err := os.Stat(filepath.Join(work, "ecopaste.db")); !os.IsNotExist(err) {
 		t.Fatal("程序不应在工作目录写数据库", err)
 	}
@@ -85,7 +87,7 @@ func TestPackagedWindows(t *testing.T) {
 // NSGo v0.5.0 uses two top-level NsgoWindow HWNDs: a hidden primary
 // with WS_CAPTION, and the WS_POPUP clipboard panel. Closing only the
 // panel leaves the tray process running. Target only our own child PID.
-func runPackaged(t *testing.T, exe, work string, background bool) {
+func runPackaged(t *testing.T, exe, work string, background bool, exercise func(context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	cmd := exec.CommandContext(ctx, exe)
@@ -155,6 +157,9 @@ func runPackaged(t *testing.T, exe, work string, background bool) {
 			continue
 		}
 		t.Logf("已启动成品，根窗口 %#x，面板 %#x，二次唤回 %v", root, panel, handoff)
+		if exercise != nil {
+			exercise(ctx)
+		}
 		if ok, _, err := post.Call(root, wmClose, 0, 0); ok == 0 {
 			t.Fatal(err)
 		}
@@ -163,4 +168,76 @@ func runPackaged(t *testing.T, exe, work string, background bool) {
 		}
 		return
 	}
+}
+
+// Exercise the complete path from an unrelated Win32 control to the packaged
+// listener, decoding queue, SQLite writer and search index on a hosted runner.
+func checkExternalCapture(t *testing.T, ctx context.Context, path string) {
+	t.Helper()
+	db, err := database.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	user := windows.NewLazySystemDLL("user32.dll")
+	create := user.NewProc("CreateWindowExW")
+	destroy := user.NewProc("DestroyWindow")
+	send := user.NewProc("SendMessageW")
+	const (
+		wsPopup  = 0x80000000
+		emSetSel = 0x00b1
+		wmCopy   = 0x0301
+	)
+	const sample = "外部复制验证 蓝色星球"
+	class, _ := windows.UTF16PtrFromString("EDIT")
+	value, _ := windows.UTF16PtrFromString(sample)
+	edit, _, err := create.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(value)), wsPopup, 0, 0, 200, 40, 0, 0, 0, 0)
+	if edit == 0 {
+		t.Fatal(err)
+	}
+	defer destroy.Call(edit)
+	send.Call(edit, emSetSel, 0, ^uintptr(0))
+
+	// The listener is started asynchronously. Retry WM_COPY only until it
+	// is observing the system clipboard, without assuming a startup delay.
+	var id string
+	for want := int64(1); want <= 2; want++ {
+		send.Call(edit, wmCopy, 0, 0)
+		for poll := 0; ; poll++ {
+			page, err := db.Page(ctx, database.Query{Keyword: "蓝色星球", Limit: 4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Items) > 1 {
+				t.Fatal("同一内容产生了重复记录")
+			}
+			if len(page.Items) == 1 && page.Items[0].UseCount >= want {
+				item := page.Items[0]
+				if id != "" && item.ID != id {
+					t.Fatal("重复复制更换了记录编号")
+				}
+				id = item.ID
+				break
+			}
+			if poll >= 100 {
+				t.Fatalf("系统复制未写入历史记录，轮次 %d", want)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(40 * time.Millisecond):
+			}
+			if want == 1 && poll%10 == 9 {
+				send.Call(edit, wmCopy, 0, 0)
+			}
+		}
+	}
+	item, err := db.FindByID(ctx, id)
+	if err != nil || item == nil || item.Kind != database.KindText || item.Content != sample || item.SourceAppID == nil || *item.SourceAppID == "" {
+		t.Fatal("历史内容或来源未正确保存", err)
+	}
+	t.Log("已验证外部 Win32 编辑框复制、中文检索、来源记录和重复合并")
 }
