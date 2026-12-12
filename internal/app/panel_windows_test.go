@@ -268,8 +268,39 @@ func checkSnapshot(t *testing.T, out, name string, data []byte, prefs bool) {
 		return
 	}
 	minW, minH := 400, 520
-	if name == "preview" || name == "preview-link" {
-		minW, minH = 360, 290
+	if name == "preview" {
+		minW, minH = 400, 230
+	}
+	if name == "preview-link" {
+		minW, minH = 360, 92
+		// A mostly empty monochrome view can be valid. Verify both the
+		// header and the link, rather than counting antialiasing colors.
+		if img.Bounds().Dy() > 160 {
+			t.Errorf("短链接预览留白过多 %v", img.Bounds())
+		}
+		header, body := 0, 0
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			h, b := false, false
+			for y := 0; y < img.Bounds().Dy(); y++ {
+				r, _, _, _ := img.At(x, y).RGBA()
+				if r>>8 < 150 {
+					if y < 48 {
+						h = true
+					} else {
+						b = true
+					}
+				}
+			}
+			if h {
+				header++
+			}
+			if b {
+				body++
+			}
+		}
+		if header < 20 || body < 100 {
+			t.Errorf("预览缺少标题或链接文字 %d/%d", header, body)
+		}
 	}
 	if prefs {
 		minW, minH = 480, 350
@@ -284,7 +315,7 @@ func checkSnapshot(t *testing.T, out, name string, data []byte, prefs bool) {
 			colors[(r>>8)<<16|(g>>8)<<8|b>>8] = true
 		}
 	}
-	if len(colors) < 30 {
+	if name != "preview-link" && len(colors) < 30 {
 		t.Errorf("%s 截图可能是空白，颜色数量 %d", name, len(colors))
 	}
 	t.Log(name, img.Bounds())

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ import (
 // A stale read must not reveal data after the user moves or closes the panel.
 type previewContent struct {
 	title, meta, text, image string
+	imageSize                core.Size
 }
 
 func (p *panel) togglePreview() {
@@ -30,7 +32,7 @@ func (p *panel) togglePreview() {
 		return
 	}
 	if p.preview.Closed() {
-		p.preview = desktop.OpenPanel(p.cx, desktop.PanelOptions{Width: 390, Height: 320,
+		p.preview = desktop.OpenPanel(p.cx, desktop.PanelOptions{Width: 420, Height: 460, FitContent: true,
 			NoActivate: true, Material: desktop.WindowMaterialAcrylic}, p.previewView)
 	}
 	p.previewing = true
@@ -64,8 +66,10 @@ func (p *panel) trackPreview() {
 			return
 		}
 		frame := desktop.Frame(p.surface)
-		box := core.Bounds{Origin: core.Point{X: frame.X, Y: frame.Y}, Size: core.Size{Width: frame.Width, Height: frame.Height}}
 		viewport, mounted := p.list.Bounds()
+		// The list spans the client area. Unlike the outer frame, its width
+		// is already available before the first native placement report.
+		box := core.Bounds{Origin: core.Point{X: frame.X + viewport.Origin.X, Y: frame.Y}, Size: viewport.Size}
 		var row core.Bounds
 		if ref := p.rows[p.current()]; ref != nil {
 			row, _ = ref.Bounds()
@@ -135,6 +139,7 @@ func (p *panel) updatePreview() {
 			switch item.Kind {
 			case database.KindImage:
 				data.image = p.app.store.ImagePath(item.Content)
+				data.imageSize = core.Size{Width: core.Points(value(item.Width)), Height: core.Points(value(item.Height))}
 				data.meta = fmt.Sprintf("%d × %d  ·  %s", value(item.Width), value(item.Height), presentation.FormatBytes(value(item.Size)))
 				if data.image == "" {
 					data.text = tr("图片不可用", "Image unavailable")
@@ -177,26 +182,54 @@ func previewExcerpt(text string) string {
 	return text[:idx] + "…"
 }
 
+// Account for the title bar, padding and gap. Keep short text compact and
+// large content inside the work area. Scroll text only beyond the height cap.
+func previewSize(image core.Size, body, screenHeight core.Points) core.Size {
+	const chrome = 70
+	limit := core.Points(460)
+	if screenHeight > 0 {
+		limit = min(limit, max(96, screenHeight-24))
+	}
+	if image.Width > 0 && image.Height > 0 {
+		scale := min(1, 388/image.Width, (limit-chrome)/image.Height)
+		return core.Size{
+			Width:  max(270, min(420, 32+core.Points(math.Ceil(float64(image.Width*scale))))),
+			Height: min(limit, max(180, chrome+core.Points(math.Ceil(float64(image.Height*scale))))),
+		}
+	}
+	return core.Size{Width: 380, Height: min(limit, max(96, chrome+body))}
+}
+
 func (p *panel) previewView(cx *core.Scope) core.Node {
 	p.previewScope = cx
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		c := palette(cx)
 		content := p.previewValue.Get()
 		if content == nil {
-			return core.View{Class: "flex-1", Style: core.Style{Background: c.surface}}
+			return core.View{Style: core.Style{Width: core.Pt(380), Height: core.Pt(96), Background: c.surface}}
 		}
+		height := core.NewSignal(cx, core.Points(22))
 		var body core.Node
 		if content.image != "" {
 			body = core.Image{Class: "flex-1 w-full", ResizeMode: core.Contain, Source: core.Src(content.image), Label: content.title}
 		} else {
 			body = core.Scroll{Class: "flex-1", Children: []core.Node{
-				core.Text{Content: content.text, Style: core.Style{Color: c.ink, FontSize: 14, LineHeight: 22}, Selectable: core.SelectableOn},
+				core.View{OnLayout: func(b core.Bounds) { height.Set(b.Size.Height) }, Children: []core.Node{
+					core.Text{Content: content.text, Style: core.Style{Color: c.ink, FontSize: 14, LineHeight: 22}, Selectable: core.SelectableOn},
+				}},
 			}}
 		}
-		return core.View{TestID: "preview", Class: "flex-1 p-4 gap-3", Style: core.Style{Background: c.surface}, Children: []core.Node{
+		return core.View{TestID: "preview", Class: "p-4 gap-3", StyleFunc: func() core.Style {
+			image := content.imageSize
+			if content.image == "" {
+				image = core.Size{}
+			}
+			size := previewSize(image, height.Get(), workArea(cx.Env().Display()).Size.Height)
+			return core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height), Background: c.surface}
+		}, Children: []core.Node{
 			core.View{Class: "flex-row items-center gap-2", Children: []core.Node{
-				core.Text{Class: "flex-1", Content: content.title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: c.ink}},
-				core.Text{Content: content.meta, Style: core.Style{FontSize: 12, Color: c.muted}},
+				core.Text{Class: "flex-1", Content: content.title, MaxLines: 1, Style: core.Style{FontSize: 15, FontWeight: 600, Color: c.ink}},
+				core.Text{Content: content.meta, MaxLines: 1, Style: core.Style{FontSize: 12, Color: c.muted}},
 				tool(c, tr("关闭预览", "Close preview"), tabler.X(), nil, func(core.PressEvent) { p.closePreview() }),
 			}}, body,
 		}}

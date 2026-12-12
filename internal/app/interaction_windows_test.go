@@ -218,6 +218,12 @@ func TestPreviewTracksSelectionAndClipping(t *testing.T) {
 	p := ui.panel
 	ui.Focus("label:搜索剪贴板")
 	ui.Key("ctrl+space")
+	defer func() {
+		if t.Failed() {
+			b, ok := p.list.Bounds()
+			t.Logf("previewing=%v visible=%v value=%+v mounted=%v list=%+v anchor=%+v rows=%d", p.previewing, p.preview.Visible(), p.previewValue.Get(), ok, b, p.previewAnchor, len(p.rows))
+		}
+	}()
 	showing := func(text string) bool {
 		v := p.previewValue.Get()
 		return p.preview.Visible() && v != nil && v.text == text
@@ -244,5 +250,20 @@ func TestPreviewAnchorUsesOnlyVisibleHeight(t *testing.T) {
 		if ok != (tc.height > 0) || r.Origin.Y != tc.top || r.Size.Height != tc.height || (ok && (r.Origin.X != -440 || r.Size.Width != 420)) {
 			t.Errorf("row %+v, anchor %+v, visible %t", tc, r, ok)
 		}
+	}
+}
+
+func TestPreviewFitsContent(t *testing.T) {
+	if s := previewSize(core.Size{}, 22, 800); s.Width != 380 || s.Height != 96 {
+		t.Fatal("short link", s)
+	}
+	if s := previewSize(core.Size{}, 1800, 800); s.Height != 460 {
+		t.Fatal("long document", s)
+	}
+	if s := previewSize(core.Size{Width: 640, Height: 288}, 0, 800); s.Width != 420 || s.Height != 245 {
+		t.Fatal("landscape", s)
+	}
+	if s := previewSize(core.Size{Width: 100, Height: 2000}, 0, 350); s.Width != 270 || s.Height != 326 {
+		t.Fatal("portrait on a small screen", s)
 	}
 }
