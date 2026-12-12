@@ -9,6 +9,36 @@ import (
 	"github.com/haoch1/EcoPaste/internal/sourceapp"
 )
 
+func TestGroupOrderSurvivesEqualTimestampsAndRestore(t *testing.T) {
+	src, dst, ctx := testDB(t), testDB(t), t.Context()
+	// Force a tie, with UUID sort order opposite to insertion order. Imported
+	// groups may also have an earlier creation time than local groups.
+	at := time.Date(2026, 1, 31, 9, 0, 0, 0, time.UTC)
+	for _, g := range []struct {
+		id, name string
+		created  time.Time
+	}{
+		{"z", "旅行", at}, {"a", "工作", at}, {"m", "项目", at.Add(-time.Hour)},
+	} {
+		stamp := formatTime(g.created)
+		if _, err := src.sql.ExecContext(ctx, "INSERT INTO clipboard_groups (id,name,created_at,updated_at) VALUES (?,?,?,?)", g.id, g.name, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := src.sql.ExecContext(ctx, "PRAGMA reverse_unordered_selects=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.MergeBackup(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*DB{src, dst} {
+		groups, err := d.ListGroups(ctx)
+		if err != nil || len(groups) != 3 || groups[0].Name != "项目" || groups[1].Name != "旅行" || groups[2].Name != "工作" {
+			t.Fatalf("分组顺序异常 %v, %v", groups, err)
+		}
+	}
+}
+
 func TestGroupAndNoteDoNotReorderHistory(t *testing.T) {
 	db, ctx := testDB(t), t.Context()
 	g, err := db.CreateGroup(ctx, "  Dev  ")

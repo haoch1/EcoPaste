@@ -180,7 +180,8 @@ func TestWindowsPanel(t *testing.T) {
 				} else if err := validatePanelRegion(h.Handle, p.surface.Env().PixelRatio()); err != nil {
 					t.Error(err)
 				}
-				return p.page.Get().Total == int64(len(entries)) && len(p.groups.Get()) == 2 && a.window.Visible()
+				groups := p.groups.Get()
+				return p.page.Get().Total == int64(len(entries)) && len(groups) == 2 && groups[0].ID == group.ID && groups[1].Name == "工作" && a.window.Visible()
 			}, false},
 			{"preview", func() { p.move(1); p.togglePreview() }, func() bool {
 				imageAnchor = p.previewAnchor

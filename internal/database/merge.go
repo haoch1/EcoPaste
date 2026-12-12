@@ -44,7 +44,7 @@ func (d *DB) MergeBackup(ctx context.Context, backup *DB) (MergeResult, error) {
 }
 
 func mergeGroups(ctx context.Context, tx *sql.Tx, backup *DB) error {
-	rows, err := backup.sql.QueryContext(ctx, `SELECT id, name, created_at, updated_at FROM clipboard_groups`)
+	rows, err := backup.sql.QueryContext(ctx, listGroupsSQL)
 	if err != nil {
 		return fmt.Errorf("read backup groups: %w", err)
 	}

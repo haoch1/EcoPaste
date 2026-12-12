@@ -19,10 +19,14 @@ type Group struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// UUIDs are random. For equal clock readings, preserve insertion order
+// across both normal reads and backup imports.
+const listGroupsSQL = `SELECT id, name, created_at, updated_at
+	FROM clipboard_groups ORDER BY created_at, rowid`
+
 // ListGroups returns groups in creation order.
 func (d *DB) ListGroups(ctx context.Context) ([]Group, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT id, name, created_at, updated_at
-		FROM clipboard_groups ORDER BY created_at, id`)
+	rows, err := d.sql.QueryContext(ctx, listGroupsSQL)
 	if err != nil {
 		return nil, fmt.Errorf("list clipboard groups: %w", err)
 	}
