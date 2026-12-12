@@ -146,7 +146,7 @@ func (a *Application) monitor(cx *core.Scope) {
 }
 
 func friendly(err error) string {
-	for _, known := range []error{native.ErrBusy, native.ErrWrite, clipboard.ErrTooLarge, clipboard.ErrMissing, clipboard.ErrPlain, clipboard.ErrImage, clipboard.ErrCorrupt} {
+	for _, known := range []error{native.ErrBusy, native.ErrChanged, native.ErrWrite, clipboard.ErrTooLarge, clipboard.ErrMissing, clipboard.ErrPlain, clipboard.ErrImage, clipboard.ErrCorrupt} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

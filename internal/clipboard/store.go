@@ -215,7 +215,7 @@ func (s *Store) Capture(ctx context.Context, p Payload, source Source) (bool, er
 	return err == nil, err
 }
 
-func ValidSize(w, h int) bool { return w > 0 && h > 0 && w <= MaxPixels/h }
+func ValidSize(w, h int) bool { return w > 0 && h > 0 && max(w, h) <= 65535 && w <= MaxPixels/h }
 
 func validName(name string) bool {
 	if len(name) != 68 || !strings.HasSuffix(name, ".png") || name != strings.ToLower(name) {

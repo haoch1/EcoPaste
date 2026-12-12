@@ -159,9 +159,9 @@ func (p *panel) fetch(more, keep bool) {
 		only := true
 		q.Favorite = &only
 	}
+	p.paging = true
 	if more {
 		q.Offset = len(previous.Items)
-		p.paging = true
 	} else if keep {
 		q.Limit = max(pageSize, index+10)
 	}
@@ -252,12 +252,13 @@ func (p *panel) write(id, action string) {
 		return
 	}
 	target := native.Previous()
+	before := native.Sequence()
 	p.writing = true
 	p.app.jobs.Go(func() {
 		data, err := p.app.store.Restore(p.app.ctx, id, action == "plain")
 		var seq uint32
 		if err == nil && p.app.ctx.Err() == nil {
-			seq, err = native.Write(handle.Handle, data)
+			seq, err = native.Write(handle.Handle, data, before)
 		}
 		pasted := false
 		if err == nil && action != "copy" && p.app.ctx.Err() == nil {

@@ -49,6 +49,7 @@ var (
 	cfHistory  = format("CanIncludeInClipboardHistory")
 	cfSelf     = format("EcoPaste.Win32.Write.v2")
 	ErrBusy    = errors.New("剪贴板正被占用，请重试")
+	ErrChanged = errors.New("其他应用已更新剪贴板，操作已取消")
 	ErrWrite   = errors.New("无法写入剪贴板")
 )
 
@@ -325,7 +326,7 @@ func entries(p clipboard.Payload) ([]entry, error) {
 
 // All conversions and HGLOBAL allocations finish before EmptyClipboard.
 // On success Windows takes ownership of each handle passed to SetClipboardData.
-func Write(hwnd uintptr, p clipboard.Payload) (uint32, error) {
+func Write(hwnd uintptr, p clipboard.Payload, expected uint32) (uint32, error) {
 	if hwnd == 0 {
 		return 0, ErrWrite
 	}
@@ -333,10 +334,10 @@ func Write(hwnd uintptr, p clipboard.Payload) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return writeEntries(hwnd, items)
+	return writeEntries(hwnd, items, expected)
 }
 
-func writeEntries(hwnd uintptr, items []entry) (uint32, error) {
+func writeEntries(hwnd uintptr, items []entry, expected uint32) (uint32, error) {
 	defer func() {
 		for _, it := range items {
 			if it.handle != 0 {
@@ -363,6 +364,11 @@ func writeEntries(hwnd uintptr, items []entry) (uint32, error) {
 	}
 	var seq uint32
 	err := withClipboard(hwnd, func() error {
+		// A user may copy again while a large image is being prepared.
+		// Compare under the clipboard lock, before clearing anything.
+		if Sequence() != expected {
+			return ErrChanged
+		}
 		if ok, _, _ := empty.Call(); ok == 0 {
 			return ErrWrite
 		}

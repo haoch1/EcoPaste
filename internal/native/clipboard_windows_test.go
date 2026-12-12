@@ -85,7 +85,7 @@ func TestSystemClipboard(t *testing.T) {
 	// A write can precede AddClipboardFormatListener on the other thread.
 	wait := time.After(3 * time.Second)
 	for {
-		if _, err := Write(hwnd, p); err != nil {
+		if _, err := Write(hwnd, p, Sequence()); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -116,7 +116,7 @@ listening:
 		if flag != nil {
 			items = append(items, *flag)
 		}
-		if _, err := writeEntries(hwnd, items); err != nil {
+		if _, err := writeEntries(hwnd, items, Sequence()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,7 +130,10 @@ listening:
 		t.Fatal("rich text round trip", err)
 	}
 	before := Sequence()
-	if _, err := Write(hwnd, clipboard.Payload{PNG: []byte("broken")}); err == nil || before != Sequence() {
+	if _, err := Write(hwnd, p, before-1); err != ErrChanged || Sequence() != before {
+		t.Fatal("overwrote newer clipboard")
+	}
+	if _, err := Write(hwnd, clipboard.Payload{PNG: []byte("broken")}, before); err == nil || before != Sequence() {
 		t.Fatal("malformed image changed clipboard")
 	}
 	files := []string{"C:\\资料\\报告 1.pdf", "C:\\文档\\图片.png"}
