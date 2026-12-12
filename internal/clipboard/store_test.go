@@ -74,6 +74,18 @@ func TestHistory(t *testing.T) {
 	if r.Total != 2 || !r.HasMore || r.Items[0].ID != row.ID {
 		t.Fatalf("bad order %+v", r)
 	}
+	if err := s.Delete(ctx, row.ID); err != database.ErrProtected {
+		t.Fatalf("delete protected record: %v", err)
+	}
+	if _, err := s.DB.TogglePinned(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, row.ID); err != database.ErrProtected {
+		t.Fatalf("delete favorite: %v", err)
+	}
+	if _, err := s.DB.ToggleFavorite(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Delete(ctx, row.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -410,14 +410,23 @@ func (d *DB) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+// ErrProtected is returned when the user must remove a pin or favorite first.
+var ErrProtected = errors.New("item is pinned or marked as favorite")
+
 // DeleteReturningImage avoids copying multi-megabyte text into Go just to
 // delete it. Only image resources are owned by the store.
 func (d *DB) DeleteReturningImage(ctx context.Context, id string) (string, error) {
 	var name string
-	err := d.sql.QueryRowContext(ctx, `DELETE FROM clipboard_items WHERE id=?
+	err := d.sql.QueryRowContext(ctx, `DELETE FROM clipboard_items WHERE id=? AND is_favorite=0 AND is_pinned=0
   RETURNING CASE WHEN kind='image' THEN content ELSE '' END`, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		// Check after the guarded DELETE, never before. An old confirmation
+		// dialog must not remove a record that has since become protected.
+		var exists bool
+		err = d.sql.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM clipboard_items WHERE id=?)", id).Scan(&exists)
+		if err == nil && exists {
+			return "", ErrProtected
+		}
 	}
 	return name, err
 }
