@@ -42,6 +42,17 @@ try {
         go build -mod=readonly -trimpath -ldflags $flags -o $exe ./cmd/ecopaste
         Test-EcoPasteBinary $exe (@{ amd64 = 0x8664; arm64 = 0xaa64 }[$arch])
     }
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+        $env:RUNNER_OS -eq 'Windows' -and $env:RUNNER_ARCH -eq 'X64') {
+        $env:GOARCH = 'amd64'
+        $previous = $env:ECOPASTE_TEST_BINARY
+        try {
+            $env:ECOPASTE_TEST_BINARY = '1'
+            go test -v -count=1 -timeout=60s -run '^TestPackagedWindows$' ./cmd/ecopaste
+        } finally {
+            $env:ECOPASTE_TEST_BINARY = $previous
+        }
+    }
 } finally {
     $env:GOARCH, $env:CGO_ENABLED, $env:GOOS = $oldArch, $oldCgo, $oldOS
     Pop-Location
