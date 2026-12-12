@@ -6,7 +6,7 @@
     <a href="https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows 构建与验证" /></a>
   </p>
   <p>
-    <a href="#获取开发版">获取开发版</a> ·
+    <a href="https://github.com/haoch1/EcoPaste/releases">版本下载</a> ·
     <a href="#快捷键">快捷键</a> ·
     <a href="#数据与隐私">数据与隐私</a> ·
     <a href="#从源码构建">从源码构建</a>
@@ -23,18 +23,16 @@
 - **粘贴**　支持原格式与纯文本粘贴。预览随选中项更新，可直接打开链接、定位文件或另存图片。
 - **隐私**　支持按应用排除采集、遮盖敏感内容和加密备份。历史记录保存在本机。
 
-## 获取开发版
+## 下载
 
-**2.0 开发版** 面向 Windows 10 和 Windows 11，以单文件程序分发。当前构建未签名。
+[EcoPaste 2.0.0-dev](https://github.com/haoch1/EcoPaste/releases/tag/v2.0.0-dev) 适用于 Windows 10 和 Windows 11。下载对应架构的单文件程序，放入固定目录后直接运行，无需安装。
 
-在 [GitHub Actions](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain) 中打开 `main` 分支最近一次成功的构建，从 **Artifacts** 下载对应压缩包，解压后运行 `EcoPaste.exe`。
-
-| 平台 | 构建产物 | 验证范围 |
+| 平台 | 下载 | 验证范围 |
 | --- | --- | --- |
-| Windows x64 | `EcoPaste-windows-x64` | 构建、程序启动、剪贴板采集与窗口交互 |
-| Windows ARM64 | `EcoPaste-windows-arm64` | 交叉构建与可执行文件架构校验 |
+| Windows x64 | [EcoPaste-windows-x64.exe](https://github.com/haoch1/EcoPaste/releases/download/v2.0.0-dev/EcoPaste-windows-x64.exe) | 程序启动、剪贴板采集与窗口交互 |
+| Windows ARM64 | [EcoPaste-windows-arm64.exe](https://github.com/haoch1/EcoPaste/releases/download/v2.0.0-dev/EcoPaste-windows-arm64.exe) | 交叉构建与可执行文件架构校验 |
 
-[下载构建产物](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)需要登录 GitHub。构建产物保留 7 天。`EcoPaste-panel` 包含 Windows 界面测试截图。
+当前为未签名的开发版。可使用 PowerShell 的 `Get-FileHash` 将文件的 SHA-256 与[校验清单](https://github.com/haoch1/EcoPaste/releases/download/v2.0.0-dev/SHA256SUMS.txt)进行比对。[全部版本](https://github.com/haoch1/EcoPaste/releases)提供各版说明及下载文件。
 
 > [!IMPORTANT]
 > 2.0 使用独立的数据目录，暂不支持自动迁移旧版数据库。升级前请保留原始数据，避免覆盖新库。
@@ -97,6 +95,8 @@ go test ./...
 ```
 
 [构建脚本](scripts/build.ps1) 在 `dist/x64/` 和 `dist/arm64/` 生成可执行文件。[Windows 工作流](.github/workflows/ci.yml) 另行验证系统剪贴板、实际窗口渲染、重复启动和数据持久化。
+
+发布时，在已通过验证的 `main` 最新提交上推送与程序版本一致的 `v` 前缀附注标签。工作流重新验证两种架构，生成包含两个可执行文件和 SHA-256 校验清单的 Release 草稿。核对说明与文件后发布。
 
 ## 许可与致谢
 
