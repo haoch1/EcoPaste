@@ -6,14 +6,25 @@ import (
 	"time"
 
 	"github.com/haoch1/EcoPaste/internal/clipboard"
+	"github.com/haoch1/EcoPaste/internal/i18n"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// Use the actual list and key bindings with NSGo's headless desktop driver.
-// This never touches the OS clipboard or sends a keystroke into another app.
-func testPanel(t *testing.T, count int) (*panel, *nsgotest.Surface) {
+const panelTimeout = 4 * time.Second
+
+type historyUI struct {
+	*nsgotest.Surface
+	host  *nsgotest.App
+	panel *panel
+}
+
+// Mount only the panel. The real clipboard listener, shortcuts, and tray
+// belong to Application.Run and are deliberately outside this fixture.
+func testPanel(t *testing.T, count int) historyUI {
 	t.Helper()
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.SetLanguage(string(lang)) })
 	a, err := New(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -21,67 +32,165 @@ func testPanel(t *testing.T, count int) (*panel, *nsgotest.Surface) {
 	t.Cleanup(a.Close)
 	for i := count; i > 0; i-- {
 		text := fmt.Sprintf("示例记录 %03d", i)
-		if ok, e := a.store.Capture(t.Context(), clipboard.Payload{Text: text}, clipboard.Source{}); !ok || e != nil {
-			t.Fatal(e)
+		if ok, err := a.store.Capture(t.Context(), clipboard.Payload{Text: text}, clipboard.Source{}); !ok || err != nil {
+			t.Fatalf("写入 %q 失败，已保存=%t，错误=%v", text, ok, err)
 		}
 	}
-	ui := nsgotest.StartApp(t, func(cx *core.Scope) {
+	host := nsgotest.StartApp(t, func(cx *core.Scope) {
 		a.open(cx)
 		a.window.Show()
 		a.panel.reload(false)
-	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
-	panel := ui.Surface("index:1")
-	panel.WaitFor(fmt.Sprintf("text:共 %d 项", count), 4*time.Second)
-	return a.panel, panel
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
+	ui := historyUI{Surface: host.Surface("id:history-panel"), host: host, panel: a.panel}
+	ui.WaitFor(fmt.Sprintf("text:%d 条记录", count), panelTimeout)
+	return ui
+}
+
+func (ui historyUI) filterBy(label string) {
+	ui.Press("label:筛选")
+	ui.host.ChoosePopup(label)
 }
 
 func TestHistoryInteractions(t *testing.T) {
-	p, ui := testPanel(t, 3)
+	ui := testPanel(t, 3)
 	ui.Focus("label:搜索剪贴板")
 	ui.Key("down")
-	if got := p.selected.Get(); got != 1 {
-		t.Fatalf("arrow selected %d", got)
+	if got := ui.panel.selected.Get(); got != 1 {
+		t.Fatalf("向下选择后索引为 %d，期望 1", got)
 	}
 	ui.Key("ctrl+d")
-	ui.WaitUntil(3*time.Second, func() bool { return p.page.Get().Items[1].IsFavorite })
+	ui.WaitUntil(panelTimeout, func() bool {
+		items := ui.panel.page.Get().Items
+		return len(items) == 3 && items[1].IsFavorite
+	})
 	ui.Press("label:收藏")
-	ui.WaitFor("text:共 1 项", 3*time.Second)
-	ui.Find("text:示例记录 002")
-	ui.Press("label:图片")
-	ui.WaitFor("text:共 0 项", 3*time.Second)
-	ui.Press("label:图片")
-	ui.WaitFor("text:共 1 项", 3*time.Second)
-	ui.Press("label:历史")
-	ui.WaitFor("text:共 3 项", 3*time.Second)
+	ui.WaitFor("text:1 条记录", panelTimeout)
+	ui.Find("label:示例记录 002")
+
+	ui.filterBy("图片")
+	ui.WaitFor("text:收藏中没有图片记录", panelTimeout)
+	ui.Find("text:图片 · 0 条记录")
+	ui.Press("label:全部")
+	ui.WaitFor("text:暂无图片记录", panelTimeout)
+	ui.filterBy("全部")
+	ui.WaitFor("text:3 条记录", panelTimeout)
+
 	ui.Type("label:搜索剪贴板", "003")
-	ui.WaitFor("text:共 1 项", 3*time.Second)
-	ui.Find("text:示例记录 003")
+	ui.WaitFor("text:1 条记录", panelTimeout)
+	ui.Find("label:示例记录 003")
 	ui.Key("escape")
-	ui.WaitFor("text:共 3 项", 3*time.Second)
+	ui.WaitFor("text:3 条记录", panelTimeout)
+	ui.WaitForGone("label:清空搜索", panelTimeout)
+}
+
+func TestHistoryEmptyStates(t *testing.T) {
+	ui := testPanel(t, 0)
+	ui.Find("text:暂无剪贴板记录")
+	ui.Press("label:收藏")
+	ui.WaitFor("text:暂无收藏记录", panelTimeout)
+	ui.Type("label:搜索剪贴板", "示例")
+	ui.WaitFor("text:没有匹配结果", panelTimeout)
+	ui.Press("label:清空搜索")
+	ui.WaitFor("text:暂无收藏记录", panelTimeout)
+}
+
+func TestHistoryGroups(t *testing.T) {
+	ui := testPanel(t, 3)
+	ui.Press("label:新建分组…")
+	ui.WaitFor("label:分组名称", panelTimeout)
+	ui.Press("label:保存")
+	ui.WaitFor("text:请填写此项", panelTimeout)
+	ui.Type("label:分组名称", "工作")
+	ui.Press("label:保存")
+	ui.WaitFor("label:工作", panelTimeout)
+	ui.Press("label:工作")
+	ui.WaitFor("text:该分组暂无记录", panelTimeout)
+
+	ui.Press("label:全部")
+	ui.WaitFor("text:3 条记录", panelTimeout)
+	ui.RightClick("label:示例记录 002")
+	ui.host.ChoosePopup("移动到分组", "工作")
+	ui.WaitUntil(panelTimeout, func() bool {
+		items := ui.panel.page.Get().Items
+		return len(items) == 3 && items[1].GroupID != nil
+	})
+	ui.Press("label:工作")
+	ui.WaitFor("text:1 条记录", panelTimeout)
+	ui.Find("label:示例记录 002")
+	ui.filterBy("图片")
+	ui.WaitFor("text:该分组下没有图片记录", panelTimeout)
+	ui.filterBy("全部")
+	ui.WaitFor("text:1 条记录", panelTimeout)
+
+	ui.RightClick("label:工作")
+	ui.host.ChoosePopup("删除当前分组…")
+	ui.WaitFor("text:删除“工作”分组？", panelTimeout)
+	ui.Press("label:删除")
+	ui.WaitForGone("label:工作", panelTimeout)
+	ui.WaitFor("text:3 条记录", panelTimeout)
+	ui.Find("label:示例记录 002")
+}
+
+func TestHistoryConfirmDelete(t *testing.T) {
+	ui := testPanel(t, 1)
+	ui.Focus("label:搜索剪贴板")
 	ui.Key("ctrl+delete")
-	ui.WaitFor("text:共 2 项", 3*time.Second)
-	if ui.Exists("text:示例记录 001") {
-		t.Error("删除后仍然显示旧记录")
-	}
+	ui.WaitFor("text:删除这条记录？", panelTimeout)
+	ui.Press("label:取消")
+	ui.WaitForGone("text:删除这条记录？", panelTimeout)
+	ui.Find("label:示例记录 001")
+	ui.Key("ctrl+delete")
+	ui.WaitFor("text:删除这条记录？", panelTimeout)
+	ui.Press("label:删除")
+	ui.WaitFor("text:0 条记录", panelTimeout)
+	ui.WaitFor("text:暂无剪贴板记录", panelTimeout)
+	ui.WaitForGone("label:示例记录 001", panelTimeout)
+}
+
+func TestHistoryClearKeepsProtectedItems(t *testing.T) {
+	ui := testPanel(t, 3)
+	ui.Focus("label:搜索剪贴板")
+	ui.Key("ctrl+p")
+	ui.WaitUntil(panelTimeout, func() bool {
+		items := ui.panel.page.Get().Items
+		return len(items) == 3 && items[0].IsPinned
+	})
+	ui.Key("down")
+	ui.Key("ctrl+d")
+	ui.WaitUntil(panelTimeout, func() bool {
+		items := ui.panel.page.Get().Items
+		return len(items) == 3 && items[1].IsFavorite
+	})
+	ui.Press("label:清除历史…")
+	ui.WaitFor("text:清除历史记录？", panelTimeout)
+	ui.Press("label:清除历史")
+	ui.WaitFor("text:2 条记录", panelTimeout)
+	ui.Find("label:示例记录 001")
+	ui.Find("label:示例记录 002")
+	ui.WaitForGone("label:示例记录 003", panelTimeout)
 }
 
 func TestKeyboardPagination(t *testing.T) {
-	p, ui := testPanel(t, pageSize+4)
+	const count = pageSize + 4
+	ui := testPanel(t, count)
+	p := ui.panel
 	ui.Focus("label:搜索剪贴板")
-	for range 11 {
+	for range (pageSize - 5) / 5 {
 		ui.Key("pagedown")
 	}
-	ui.WaitUntil(4*time.Second, func() bool { return len(p.page.Get().Items) == pageSize+4 })
-	for range 3 {
-		ui.Key("pagedown")
-	}
-	ui.WaitFor("text:示例记录 064", 3*time.Second)
-	if p.selected.Get() != 63 {
+	ui.WaitUntil(panelTimeout, func() bool { return len(p.page.Get().Items) == count })
+	ui.Key("pagedown")
+	ui.Key("pagedown")
+	last := fmt.Sprintf("label:示例记录 %03d", count)
+	ui.WaitFor(last, panelTimeout)
+	id := p.current()
+	if id == "" || p.selected.Get() != count-1 {
 		t.Fatal("未选中最后一条记录")
 	}
 	ui.Key("ctrl+p")
-	ui.WaitFor("text:示例记录 001", 3*time.Second)
-	if p.selected.Get() != 0 || !p.page.Get().Items[0].IsPinned {
-		t.Error("置顶后没有跟随原选中项")
-	}
+	ui.WaitUntil(panelTimeout, func() bool {
+		items := p.page.Get().Items
+		return p.selected.Get() == 0 && len(items) > 0 && items[0].ID == id && items[0].IsPinned
+	})
+	ui.WaitFor(last, panelTimeout)
 }

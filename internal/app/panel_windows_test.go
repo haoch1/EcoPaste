@@ -2,7 +2,7 @@ package app
 
 import (
 	"bytes"
-	"context"
+	"database/sql"
 	"image"
 	"image/color"
 	"image/png"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/haoch1/EcoPaste/internal/clipboard"
 	"github.com/haoch1/EcoPaste/internal/database"
+	"github.com/haoch1/EcoPaste/internal/native"
+	"github.com/haoch1/EcoPaste/internal/settings"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -85,25 +87,62 @@ func TestWindowsPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	photo := samplePNG(t)
-	path := filepath.Join(t.TempDir(), "产品说明.pdf")
+	cfg := a.preferences.Snapshot()
+	cfg.Appearance.Language = settings.LanguageZhCN
+	cfg.Appearance.Theme = settings.ThemeLight
+	if err := a.preferences.Replace(cfg); err != nil {
+		t.Fatal(err)
+	}
+	group, err := a.store.DB.CreateGroup(t.Context(), "旅行")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.store.DB.CreateGroup(t.Context(), "工作"); err != nil {
+		t.Fatal(err)
+	}
+	root := os.Getenv("SystemRoot")
+	notes := native.SourceInfo(filepath.Join(root, "System32", "notepad.exe"))
+	files := native.SourceInfo(filepath.Join(root, "explorer.exe"))
+	paint := native.SourceInfo(filepath.Join(root, "System32", "mspaint.exe"))
+	web := native.SourceInfo(filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"))
+	path := filepath.Join(t.TempDir(), "大理徒步路线.pdf")
 	if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range []clipboard.Payload{
-		{Text: "周五下午两点，会议室 A"},
-		{Text: "#1677FF"},
-		{Files: []string{path}},
-		{Text: "https://github.com/haoch1/EcoPaste"},
-		{PNG: photo},
-		{Text: "剪贴板支持搜索、收藏和置顶"},
-	} {
-		if ok, err := a.store.Capture(t.Context(), data, clipboard.Source{}); !ok || err != nil {
+	entries := []struct {
+		data   clipboard.Payload
+		source clipboard.Source
+	}{
+		{clipboard.Payload{Text: "周六 08:30 在车站东广场集合"}, notes},
+		{clipboard.Payload{Text: "https://github.com/ayangweb/EcoPaste"}, web},
+		{clipboard.Payload{Text: "拍摄清单\n三脚架、广角镜头、备用电池"}, notes},
+		{clipboard.Payload{Text: "#3388EF"}, paint},
+		{clipboard.Payload{Files: []string{path}}, files},
+		{clipboard.Payload{Text: "https://www.openstreetmap.org/"}, web},
+		{clipboard.Payload{PNG: samplePNG(t)}, paint},
+		{clipboard.Payload{Text: "大理 · 洱海骑行路线\n龙龛码头出发，沿生态廊道骑到喜洲。"}, notes},
+	}
+	for _, entry := range entries {
+		if ok, err := a.store.Capture(t.Context(), entry.data, entry.source); !ok || err != nil {
 			t.Fatal("fixture", err)
 		}
 	}
-	result, err := a.store.DB.Page(context.Background(), database.Query{})
-	if err != nil || result.Total != 6 {
+	// Space out the timestamps in the disposable history. Both IDs and all
+	// display data still go through the production capture and query paths.
+	db, err := sql.Open("sqlite", filepath.Join(a.root, "ecopaste.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	for index, minutes := range []int{182, 92, 51, 35, 22, 13, 5, 0} {
+		at := now.Add(-time.Duration(minutes) * time.Minute).Format("2006-01-02T15:04:05.000000000Z")
+		if _, err = db.Exec("UPDATE clipboard_items SET created_at=?, updated_at=? WHERE rowid=(SELECT rowid FROM clipboard_items ORDER BY rowid LIMIT 1 OFFSET ?)", at, at, index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := a.store.DB.Page(t.Context(), database.Query{})
+	if err != nil || result.Total != int64(len(entries)) {
 		t.Fatal("fixture query", err)
 	}
 	if _, err := a.store.DB.TogglePinned(t.Context(), result.Items[0].ID); err != nil {
@@ -112,69 +151,116 @@ func TestWindowsPanel(t *testing.T) {
 	if _, err := a.store.DB.ToggleFavorite(t.Context(), result.Items[2].ID); err != nil {
 		t.Fatal(err)
 	}
+	for _, i := range []int{0, 1, 3} {
+		if err = a.store.DB.SetGroup(t.Context(), result.Items[i].ID, &group.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	// The test runner starts us on a worker goroutine. Keep the HWND and
-	// its message pump on the creating thread, like nsgo.Run from main.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	captured := make(chan bool, 1)
 	nsgo.Run(func(cx *core.Scope) {
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 		a.open(cx)
-		a.panel.pinned.Set(true)
+		p := a.panel
+		p.pinned.Set(true)
 		a.show()
-		cx.AfterFunc(2*time.Second, func() {
-			if a.panel.page.Get().Total != 6 || !a.window.Visible() {
-				t.Error("主面板未加载")
+		type shot struct {
+			name   string
+			enter  func()
+			verify func() bool
+			prefs  bool
+		}
+		stages := []shot{
+			{"panel", nil, func() bool {
+				if h, ok := desktop.NativeWindow(p.surface); !ok {
+					t.Error("缺少主窗口句柄")
+				} else if err := validatePanelRegion(h.Handle, p.surface.Env().PixelRatio()); err != nil {
+					t.Error(err)
+				}
+				return p.page.Get().Total == int64(len(entries)) && len(p.groups.Get()) == 2 && a.window.Visible()
+			}, false},
+			{"search", func() { p.searchFor("大理") }, func() bool { return !p.loading.Get() && p.page.Get().Total == 2 && p.current() == result.Items[0].ID }, false},
+			{"empty", func() { p.searchFor("山城夜景") }, func() bool { return !p.loading.Get() && p.page.Get().Total == 0 && p.current() == "" }, false},
+			{"group", func() { p.searchFor(""); p.collection(group.ID, false) }, func() bool { return !p.loading.Get() && p.page.Get().Total == 3 }, false},
+			{"settings", a.showPreferences, func() bool { return a.prefs != nil && a.prefs.window.Visible() }, true},
+		}
+		for i, name := range []string{"appearance", "clipboard", "interaction", "data", "system", "about"} {
+			stages = append(stages, shot{"settings-" + name, func() { a.prefs.tab.Set(i + 1) }, func() bool { return a.prefs.tab.Get() == i+1 }, true})
+		}
+		var next func(int)
+		next = func(index int) {
+			if index >= len(stages) {
+				captured <- true
 				cx.Quit()
 				return
 			}
-			a.panel.move(1)
-			a.panel.hover.Set(a.panel.current())
-			cx.AfterFunc(350*time.Millisecond, func() {
-				a.panel.surface.Capture(nil, func(data []byte, err error) {
-					if err != nil {
-						t.Error(err)
+			scene := stages[index]
+			if scene.enter != nil {
+				scene.enter()
+			}
+			delay := 480 * time.Millisecond
+			if index == 0 {
+				delay = 1800 * time.Millisecond
+			}
+			cx.AfterFunc(delay, func() {
+				if !scene.verify() {
+					t.Errorf("%s 状态异常，当前列表 %d 条", scene.name, p.page.Get().Total)
+				}
+				surface := p.surface
+				if scene.prefs {
+					if a.prefs == nil || a.prefs.scope == nil {
 						cx.Quit()
 						return
 					}
-					if err := os.WriteFile(filepath.Join(out, "panel.png"), data, 0600); err != nil {
-						t.Error(err)
-					}
-					img, err := png.Decode(bytes.NewReader(data))
-					if err != nil || img.Bounds().Dx() < 400 || img.Bounds().Dy() < 520 {
-						t.Error("主面板尺寸异常", err)
+					surface = a.prefs.scope
+				}
+				surface.Capture(nil, func(data []byte, err error) {
+					if err != nil {
+						t.Errorf("%s 截图错误 %v", scene.name, err)
 					} else {
-						t.Log("主面板像素尺寸", img.Bounds())
-						colors := make(map[uint32]bool)
-						for y := 0; y < img.Bounds().Dy(); y += 4 {
-							for x := 0; x < img.Bounds().Dx(); x += 4 {
-								r, g, b, _ := img.At(x, y).RGBA()
-								colors[(r>>8)<<16|(g>>8)<<8|b>>8] = true
-							}
-						}
-						if len(colors) < 30 {
-							t.Errorf("窗口截图可能是空白的，颜色数量 %d", len(colors))
-						}
+						checkSnapshot(t, out, scene.name, data, scene.prefs)
 					}
-					captured <- true
-					cx.Post(func() {
-						a.panel.searchFor("收藏")
-						cx.AfterFunc(650*time.Millisecond, func() {
-							if a.panel.page.Get().Total != 1 || a.panel.current() != result.Items[0].ID {
-								t.Error("搜索与选中状态不一致")
-							}
-							t.Log("搜索验证完成，退出窗口")
-							cx.Quit()
-						})
-					})
+					cx.Post(func() { next(index + 1) })
 				})
 			})
-		})
+		}
+		next(0)
 	}, nsgo.Appearance(core.AppearanceLight), nsgo.InstanceKey("test-panel"))
 	select {
 	case <-captured:
 	default:
-		t.Error("没有收到面板截图")
+		t.Error("未完成窗口截图")
 	}
+}
+
+func checkSnapshot(t *testing.T, out, name string, data []byte, prefs bool) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(out, name+".png"), data, 0600); err != nil {
+		t.Error(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	minW, minH := 400, 520
+	if prefs {
+		minW, minH = 480, 350
+	}
+	if img.Bounds().Dx() < minW || img.Bounds().Dy() < minH {
+		t.Errorf("%s 窗口尺寸异常 %v", name, img.Bounds())
+	}
+	colors := make(map[uint32]bool)
+	for y := 0; y < img.Bounds().Dy(); y += 4 {
+		for x := 0; x < img.Bounds().Dx(); x += 4 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			colors[(r>>8)<<16|(g>>8)<<8|b>>8] = true
+		}
+	}
+	if len(colors) < 30 {
+		t.Errorf("%s 截图可能是空白，颜色数量 %d", name, len(colors))
+	}
+	t.Log(name, img.Bounds())
 }
