@@ -158,6 +158,14 @@ func (d *DB) ensureSchema(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("set database schema version: %w", err)
 		}
+	} else {
+		// Earlier v2 files have the same rows and constraints but no cleanup
+		// index. Install it in place without replacing the file or its FTS data.
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_history_cleanup
+			ON clipboard_items (is_pinned, is_favorite, created_at)
+			WHERE is_pinned = 0 AND is_favorite = 0`); err != nil {
+			return fmt.Errorf("index history for cleanup: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit database schema: %w", err)

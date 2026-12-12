@@ -290,16 +290,17 @@ func (a *Application) capture(manual bool) {
 func (a *Application) cleanup() {
 	limit := a.config.GetUntracked().Clipboard.History
 	older := clipboard.RetentionCutoff(limit.Retention, time.Now())
-	if (older == nil && limit.MaxCount == 0) || !a.cleaning.CompareAndSwap(false, true) {
+	if !a.cleaning.CompareAndSwap(false, true) {
 		return
 	}
 	a.jobs.Go(func() {
 		defer a.cleaning.Store(false)
-		err := a.store.CleanupHistory(a.ctx, older, int(limit.MaxCount))
+		changed, err := a.store.CleanupHistoryChanged(a.ctx, older, int(limit.MaxCount))
 		a.scope.Post(func() {
 			if err != nil {
 				a.panel.notice(friendly(err))
-			} else if a.window.Visible() {
+			}
+			if changed && a.window.Visible() {
 				a.panel.reload(true)
 			}
 		})

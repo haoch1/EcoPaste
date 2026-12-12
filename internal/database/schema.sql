@@ -54,6 +54,9 @@ CREATE TABLE clipboard_items (
 CREATE INDEX idx_history_order ON clipboard_items (is_pinned, updated_at, created_at);
 CREATE INDEX idx_kind_order ON clipboard_items (kind, is_pinned, updated_at, created_at);
 CREATE INDEX idx_favorite_order ON clipboard_items (is_pinned, updated_at, created_at) WHERE is_favorite = 1;
+-- Supports retention cutoffs and deterministic count limits without a temporary sort.
+CREATE INDEX idx_history_cleanup ON clipboard_items (is_pinned, is_favorite, created_at)
+    WHERE is_pinned = 0 AND is_favorite = 0;
 CREATE INDEX idx_image_refs ON clipboard_items (content) WHERE kind = 'image';
 CREATE UNIQUE INDEX idx_clipboard_items_content_hash ON clipboard_items (content_hash);
 CREATE INDEX idx_clipboard_items_source_app_id ON clipboard_items (source_app_id);

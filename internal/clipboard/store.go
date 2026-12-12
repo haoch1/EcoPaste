@@ -57,6 +57,10 @@ type Store struct {
 	SourceApps *sourceapp.Policy
 	dir        string
 	mu         sync.Mutex
+	// Both maps are protected by mu. Keep only failed removals and repairs
+	// of incomplete pairs, never an inventory of the entire image folder.
+	pending     map[string]os.FileInfo
+	repairParts map[string]string
 }
 
 func Open(root string) (*Store, error) {
@@ -181,12 +185,16 @@ func (s *Store) ImagePath(name string) string {
 // deletion. fn must not call other methods that acquire the same lock.
 func (s *Store) WithImageLock(fn func() error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		s.repairParts = nil
+		s.mu.Unlock()
+	}()
 	return fn()
 }
 
 // ImportImage verifies a backup image and recreates its thumbnail. The
-// caller holds WithImageLock until the database merge has finished.
+// caller holds WithImageLock through the database merge and rolls back
+// any new resources (true) with RemoveUnreferenced in that same scope.
 func (s *Store) ImportImage(name string, data []byte) (bool, error) {
 	if len(data) > MaxBytes {
 		return false, ErrTooLarge
@@ -250,7 +258,7 @@ func (s *Store) saveImage(name string, data []byte, importing bool) (bool, error
 	thumbInfo, err := os.Lstat(thumbPath)
 	hasThumb := err == nil
 	if hasThumb {
-		if !thumbInfo.Mode().IsRegular() || (importing && !exists) {
+		if !thumbInfo.Mode().IsRegular() {
 			return false, ErrCorrupt
 		}
 		if exists && !importing {
@@ -267,7 +275,15 @@ func (s *Store) saveImage(name string, data []byte, importing bool) (bool, error
 		if exists {
 			return false, nil
 		}
-		return true, saveAtomic(path, data)
+		// A valid backup may be the only remaining copy of the original.
+		// Do not let its existing thumbnail block a repair or get rolled back.
+		if err := saveAtomic(path, data); err != nil {
+			return false, err
+		}
+		if importing {
+			s.rememberRepair(name, name)
+		}
+		return true, nil
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if w > 384 || h > 224 {
@@ -284,13 +300,23 @@ func (s *Store) saveImage(name string, data []byte, importing bool) (bool, error
 		return false, err
 	}
 	if exists {
+		if importing {
+			s.rememberRepair(name, filepath.Base(thumbPath))
+			return true, nil
+		}
 		return false, nil
 	}
 	if err := saveAtomic(path, data); err != nil {
-		_ = os.Remove(thumbPath)
-		return false, err
+		return false, errors.Join(err, s.removeImageFile(filepath.Base(thumbPath)))
 	}
 	return true, nil
+}
+
+func (s *Store) rememberRepair(name, added string) {
+	if s.repairParts == nil {
+		s.repairParts = make(map[string]string)
+	}
+	s.repairParts[name] = added
 }
 
 func saveAtomic(path string, data []byte) error {
@@ -306,6 +332,12 @@ func saveAtomic(path string, data []byte) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	// A file created while the image was being encoded is not ours.
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return os.Rename(file.Name(), path)
 }
@@ -325,22 +357,11 @@ func (s *Store) RemoveUnreferenced(ctx context.Context, name string) error {
 		}
 		return err
 	}
-	for _, path := range []string{s.Thumbnail(name), filepath.Join(s.dir, name)} {
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return ErrCorrupt
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if added := s.repairParts[name]; added != "" {
+		return s.removeImageFile(added)
 	}
-	return nil
+	// A thumbnail can be locked by a viewer while the original is free.
+	return errors.Join(s.removeImageFile(name), s.removeImageFile("thumb-"+name))
 }
 
 func (s *Store) Delete(ctx context.Context, id string) error {
