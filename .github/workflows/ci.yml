@@ -7,17 +7,25 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 从 main 对指定附注标签重试发版，留空只执行验证
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
   cancel-in-progress: true
 
 jobs:
   windows:
-    if: github.event.deleted != true
+    if: github.event.deleted != true && (!inputs.release_tag || github.ref == 'refs/heads/main')
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -30,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
@@ -71,17 +80,25 @@ jobs:
 
       - name: 构建并校验两种架构的单文件程序
         if: "!cancelled() && steps.checks.outcome == 'success'"
+        run: ./scripts/build.ps1
+
+      - name: 核对版本标签与程序版本
+        id: version
+        if: github.ref_type == 'tag' || inputs.release_tag
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          ./scripts/build.ps1
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            foreach ($arch in 'x64', 'arm64') {
-              $version = (Get-Item -LiteralPath "dist/$arch/EcoPaste.exe").VersionInfo.ProductVersion
-              if ("v$version" -cne $env:GITHUB_REF_NAME) { throw "$arch 程序版本与标签不一致" }
-            }
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw '无效版本标签' }
+          foreach ($arch in 'x64', 'arm64') {
+            $version = (Get-Item -LiteralPath "dist/$arch/EcoPaste.exe").VersionInfo.ProductVersion
+            if ("v$version" -cne $env:TAG) { throw "$arch 程序版本与标签不一致" }
           }
+          "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+          "tag=$env:TAG" >> $env:GITHUB_OUTPUT
 
       - name: 暂存待发布的 Windows 程序
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: steps.version.outputs.tag != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
@@ -92,8 +109,8 @@ jobs:
           retention-days: 1
 
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: windows
+    if: needs.windows.outputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -109,14 +126,22 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.windows.outputs.tag }}
+          COMMIT: ${{ needs.windows.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
-            echo "::error::版本标签必须指向 main 当前提交"
+          repo="repos/$GH_REPO"
+          tag_id=$(gh api "$repo/git/ref/tags/$TAG" --jq 'select(.object.type == "tag") | .object.sha')
+          [[ -n "$tag_id" ]] || { echo "::error::需要 Git 附注标签"; exit 1; }
+          gh api "$repo/git/tags/$tag_id" > tag.json
+          jq -e --arg sha "$COMMIT" '.object.type == "commit" and .object.sha == $sha' tag.json > /dev/null
+          jq -er '.message' tag.json > notes.md
+          if [[ ! "$(gh api "$repo/compare/$COMMIT...main" --jq .status)" =~ ^(identical|ahead)$ ]]; then
+            echo "::error::标签提交不在 main 历史中"
             exit 1
           fi
-          runs="repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success&per_page=1"
+          runs="$repo/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$COMMIT&status=success&per_page=1"
           if [[ "$(gh api "$runs" --jq '.workflow_runs | length')" != 1 ]]; then
             echo "::error::main 尚未通过 Windows 构建与验证"
             exit 1
@@ -124,7 +149,7 @@ jobs:
           mv dist/x64/EcoPaste.exe EcoPaste-windows-x64.exe
           mv dist/arm64/EcoPaste.exe EcoPaste-windows-arm64.exe
           sha256sum EcoPaste-windows-{x64,arm64}.exe > SHA256SUMS.txt
-          args=(--draft --verify-tag --notes-from-tag --title "EcoPaste ${GITHUB_REF_NAME#v}")
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${args[@]}" \
+          args=(--draft --verify-tag --notes-file notes.md --title "EcoPaste ${TAG#v}")
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" "${args[@]}" \
             EcoPaste-windows-x64.exe EcoPaste-windows-arm64.exe SHA256SUMS.txt
