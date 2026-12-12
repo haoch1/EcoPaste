@@ -79,6 +79,14 @@ func TestDropList(t *testing.T) {
 	}
 }
 
+func snapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (clipboard.Payload, clipboard.Source, error) {
+	buf, err := ReadClipboard(order, policy)
+	if err != nil {
+		return clipboard.Payload{}, clipboard.Source{}, err
+	}
+	return buf.Decode()
+}
+
 // This test exclusively owns an ephemeral Windows runner's clipboard. Never
 // exercise the desktop of a local developer or a self-hosted runner.
 func TestSystemClipboard(t *testing.T) {
@@ -125,7 +133,7 @@ func TestSystemClipboard(t *testing.T) {
 listening:
 	expectEmpty := func() {
 		t.Helper()
-		port, _, err := Snapshot()
+		port, _, err := snapshotWithPolicy(nil, nil)
 		if err != nil || port.Text != "" || len(port.Files)+len(port.PNG)+len(port.HTML)+len(port.RTF) != 0 {
 			t.Fatal("private clip or self-write captured", err)
 		}
@@ -157,12 +165,16 @@ listening:
 	}
 	policy := sourceapp.NewPolicy()
 	policy.Apply(sourceapp.Permission{AppID: filepath.Base(exe), Mode: sourceapp.ModeBlockCapture})
-	if got, source, err := SnapshotWithPolicy(nil, policy); err != nil || got.Text != "" || source.Name != "" {
+	if got, source, err := snapshotWithPolicy(nil, policy); err != nil || got.Text != "" || source.Name != "" {
 		t.Fatal("private source was captured", err)
 	}
-	got, _, err := Snapshot()
+	got, _, err := snapshotWithPolicy(nil, nil)
 	if err != nil || got.Text != p.Text || !bytes.Equal(got.HTML, p.HTML) || !bytes.Equal(got.RTF, p.RTF) {
 		t.Fatal("rich text round trip", err)
+	}
+	buffer, err := ReadClipboard(nil, nil)
+	if err != nil || buffer.Sequence != Sequence() || buffer.Bytes() == 0 {
+		t.Fatal("read buffer", err)
 	}
 	before := Sequence()
 	if _, err := Write(hwnd, p, before-1); err != ErrChanged || Sequence() != before {
@@ -173,7 +185,11 @@ listening:
 	}
 	files := []string{"C:\\资料\\报告 1.pdf", "C:\\文档\\图片.png"}
 	put(clipboard.Payload{Files: files}, nil)
-	got, _, err = Snapshot()
+	prior, _, err := buffer.Decode()
+	if err != nil || prior.Text != p.Text || !bytes.Equal(prior.HTML, p.HTML) || !bytes.Equal(prior.RTF, p.RTF) || buffer.Sequence == Sequence() {
+		t.Fatal("new clipboard contents changed a captured buffer", err)
+	}
+	got, _, err = snapshotWithPolicy(nil, nil)
 	if err != nil || !slices.Equal(got.Files, files) {
 		t.Fatal("file names changed", err)
 	}
@@ -182,7 +198,7 @@ listening:
 		t.Fatal(err)
 	}
 	put(clipboard.Payload{PNG: data.Bytes()}, nil)
-	got, _, err = Snapshot()
+	got, _, err = snapshotWithPolicy(nil, nil)
 	if err != nil || !bytes.Equal(got.PNG, data.Bytes()) {
 		t.Fatal("PNG round trip", err)
 	}
@@ -202,7 +218,7 @@ listening:
 		t.Fatal(err)
 	}
 	for _, first := range capture.DefaultOrder() {
-		got, _, err := SnapshotWithPolicy([]capture.Kind{first}, nil)
+		got, _, err := snapshotWithPolicy([]capture.Kind{first}, nil)
 		if err != nil {
 			t.Fatalf("%s priority: %v", first, err)
 		}
@@ -226,12 +242,12 @@ listening:
 		}
 	}
 	put(clipboard.Payload{Text: p.Text}, &entry{id: cfDrop, data: drop})
-	got, _, err = SnapshotWithPolicy([]capture.Kind{capture.HTML, capture.RTF, capture.Image, capture.Files}, nil)
+	got, _, err = snapshotWithPolicy([]capture.Kind{capture.HTML, capture.RTF, capture.Image, capture.Files}, nil)
 	if err != nil || !slices.Equal(got.Files, files) {
 		t.Fatal("missing rich representations incorrectly chose text before files", err)
 	}
 	put(clipboard.Payload{PNG: data.Bytes()}, &entry{id: cfUnicode, data: []byte{0, 0}})
-	got, _, err = SnapshotWithPolicy([]capture.Kind{capture.Text}, nil)
+	got, _, err = snapshotWithPolicy([]capture.Kind{capture.Text}, nil)
 	if err != nil || !bytes.Equal(got.PNG, data.Bytes()) {
 		t.Fatal("empty text hid an image", err)
 	}

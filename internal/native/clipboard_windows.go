@@ -216,10 +216,6 @@ func pngBytes(data []byte) ([]byte, error) {
 	return nil, clipboard.ErrImage
 }
 
-func Snapshot() (clipboard.Payload, clipboard.Source, error) {
-	return SnapshotWithPolicy(nil, nil)
-}
-
 // Rich formats are optional, and are only useful alongside usable plain
 // text. Prefer the configured format when both cannot fit in the budget.
 func readRich(id uintptr, limit int) []byte {
@@ -251,19 +247,31 @@ func readImage() (encoded, bitmap []byte, err error) {
 	return nil, nil, err
 }
 
-// SnapshotWithPolicy copies only the chosen representation under the clipboard
-// lock. Decode images, file lists and source icons after releasing it.
-func SnapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (p clipboard.Payload, source clipboard.Source, err error) {
+// CaptureBuffer owns the selected format's bytes. No handle or pointer into
+// the Windows clipboard survives CloseClipboard.
+type CaptureBuffer struct {
+	Sequence                uint32
+	process                 string
+	bitmap, text, drop, png []byte
+	rich                    clipboard.Rich
+}
+
+func (b CaptureBuffer) Bytes() int {
+	return len(b.bitmap) + len(b.text) + len(b.drop) + len(b.png) + len(b.rich.HTML) + len(b.rich.RTF)
+}
+
+// ReadClipboard holds the OS lock only for policy checks and copying bytes.
+func ReadClipboard(order []capture.Kind, policy *sourceapp.Policy) (b CaptureBuffer, err error) {
 	order = capture.NormalizeOrder(order)
-	var bitmap, text, drop []byte
-	var process string
 	err = withClipboard(0, func() error {
+		// Delayed rendering can change the sequence during GetClipboardData.
+		defer func() { b.Sequence = Sequence() }()
 		if excluded() {
 			return nil
 		}
 		hwnd, _, _ := owner.Call()
-		process = sourcePath(windows.HWND(hwnd))
-		if process != "" && policy.BlocksCapture(filepath.Base(process)) {
+		b.process = sourcePath(windows.HWND(hwnd))
+		if b.process != "" && policy.BlocksCapture(filepath.Base(b.process)) {
 			return nil
 		}
 		var e error
@@ -274,10 +282,10 @@ func SnapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (p clipb
 				if !has(cfDrop) {
 					continue
 				}
-				drop, e = readMemory(cfDrop, clipboard.MaxBytes)
+				b.drop, e = readMemory(cfDrop, clipboard.MaxBytes)
 			case capture.Image:
-				p.PNG, bitmap, e = readImage()
-				if e == nil && p.PNG == nil && bitmap == nil {
+				b.png, b.bitmap, e = readImage()
+				if e == nil && b.png == nil && b.bitmap == nil {
 					continue
 				}
 			case capture.HTML, capture.RTF, capture.Text:
@@ -286,23 +294,23 @@ func SnapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (p clipb
 				}
 				switch kind {
 				case capture.HTML:
-					p.HTML = readRich(cfHTML, clipboard.MaxBytes)
-					if len(p.HTML) == 0 {
+					b.rich.HTML = readRich(cfHTML, clipboard.MaxBytes)
+					if len(b.rich.HTML) == 0 {
 						continue
 					}
-					p.RTF = readRich(cfRTF, clipboard.MaxBytes-len(p.HTML))
+					b.rich.RTF = readRich(cfRTF, clipboard.MaxBytes-len(b.rich.HTML))
 				case capture.RTF:
-					p.RTF = readRich(cfRTF, clipboard.MaxBytes)
-					if len(p.RTF) == 0 {
+					b.rich.RTF = readRich(cfRTF, clipboard.MaxBytes)
+					if len(b.rich.RTF) == 0 {
 						continue
 					}
-					p.HTML = readRich(cfHTML, clipboard.MaxBytes-len(p.RTF))
+					b.rich.HTML = readRich(cfHTML, clipboard.MaxBytes-len(b.rich.RTF))
 				}
-				text, e = readMemory(cfUnicode, clipboard.MaxBytes)
-				if e == nil && (len(text) < 2 || le.Uint16(text) == 0) {
+				b.text, e = readMemory(cfUnicode, clipboard.MaxBytes)
+				if e == nil && (len(b.text) < 2 || le.Uint16(b.text) == 0) {
 					// Some applications publish an empty text placeholder
 					// alongside a real image or file selection.
-					text, p.Rich, emptyText = nil, clipboard.Rich{}, true
+					b.text, b.rich, emptyText = nil, clipboard.Rich{}, true
 					continue
 				}
 			}
@@ -311,21 +319,26 @@ func SnapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (p clipb
 		return nil
 	})
 	if err != nil {
-		return clipboard.Payload{}, clipboard.Source{}, err
+		return CaptureBuffer{}, err
 	}
+	return b, nil
+}
+
+// Decode runs on the ordered storage worker, never on the listener.
+func (b CaptureBuffer) Decode() (p clipboard.Payload, source clipboard.Source, err error) {
 	switch {
-	case drop != nil:
-		p.Files, err = decodeDrop(drop)
-	case text != nil:
-		p.Text = parseText(text)
-		p.HTML, p.RTF = richBytes(p.HTML), richBytes(p.RTF)
-	case p.PNG != nil:
-		p.PNG, err = pngBytes(p.PNG)
-	case bitmap != nil:
-		p.PNG, err = decodeDIB(bitmap)
+	case b.drop != nil:
+		p.Files, err = decodeDrop(b.drop)
+	case b.text != nil:
+		p.Text = parseText(b.text)
+		p.HTML, p.RTF = richBytes(b.rich.HTML), richBytes(b.rich.RTF)
+	case b.png != nil:
+		p.PNG, err = pngBytes(b.png)
+	case b.bitmap != nil:
+		p.PNG, err = decodeDIB(b.bitmap)
 	}
 	if err == nil && (p.Text != "" || len(p.Files) > 0 || len(p.PNG) > 0) {
-		source = SourceInfo(process)
+		source = SourceInfo(b.process)
 	}
 	return
 }

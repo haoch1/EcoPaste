@@ -21,24 +21,25 @@ import (
 )
 
 type Application struct {
-	placement   panelPlacement
-	root        string
-	icon        []byte
-	store       *clipboard.Store
-	preferences *settings.Store
-	config      *core.Signal[*settings.Settings]
-	ctx         context.Context
-	cancel      context.CancelFunc
-	jobs        sync.WaitGroup
-	window      *desktop.Window
-	panel       *panel
-	scope       *core.Scope
-	prefs       *preferencesWindow
-	hotkeys     *core.Scope
-	tray        *desktop.Tray
-	paused      atomic.Bool
-	cleaning    atomic.Bool
-	Background  bool
+	placement     panelPlacement
+	root          string
+	icon          []byte
+	store         *clipboard.Store
+	preferences   *settings.Store
+	config        *core.Signal[*settings.Settings]
+	ctx           context.Context
+	cancel        context.CancelFunc
+	jobs          sync.WaitGroup
+	window        *desktop.Window
+	panel         *panel
+	scope         *core.Scope
+	prefs         *preferencesWindow
+	hotkeys       *core.Scope
+	tray          *desktop.Tray
+	paused        atomic.Bool
+	manualCapture chan struct{}
+	cleaning      atomic.Bool
+	Background    bool
 }
 
 func New(root string, icon []byte) (*Application, error) {
@@ -54,7 +55,7 @@ func New(root string, icon []byte) (*Application, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Application{root: root, icon: icon, store: s, preferences: prefs, ctx: ctx, cancel: cancel}, nil
+	return &Application{root: root, icon: icon, store: s, preferences: prefs, ctx: ctx, cancel: cancel, manualCapture: make(chan struct{}, 1)}, nil
 }
 
 func (a *Application) Close() {
@@ -172,7 +173,7 @@ func (a *Application) ensureTray() {
 			{Label: tr("设置…", "Settings…") + "    " + cfg.Shortcuts.OpenPreference, OnSelect: a.showPreferences},
 			{Separator: true},
 			{Label: pause, OnSelect: func() { a.paused.Store(!a.paused.Load()) }},
-			{Label: tr("读取当前剪贴板", "Capture Now"), OnSelect: func() { a.capture(true) }},
+			{Label: tr("读取当前剪贴板", "Capture Now"), OnSelect: a.captureNow},
 			{Separator: true},
 			{Label: tr("退出 EcoPaste", "Quit EcoPaste"), Role: desktop.MenuQuit},
 		}
@@ -201,90 +202,6 @@ func (a *Application) show() {
 	p.clock.Set(time.Now())
 	a.showPositioned(cfg.Window.Position)
 	p.reload(!cfg.Window.ScrollToTopOnOpen)
-}
-
-func (a *Application) monitor(cx *core.Scope) {
-	changed := make(chan struct{}, 1)
-	a.jobs.Go(func() {
-		if err := native.Listen(a.ctx, changed); err != nil {
-			cx.Post(func() {
-				native.Dialog(tr("剪贴板监听启动失败，请退出后重试。", "Could not monitor the clipboard. Restart EcoPaste."))
-			})
-		}
-	})
-	a.jobs.Go(func() {
-		tick := time.NewTicker(time.Minute)
-		defer tick.Stop()
-		var last uint32
-		for {
-			select {
-			case <-a.ctx.Done():
-				return
-			case t := <-tick.C:
-				cx.Post(func() {
-					if a.window.Visible() {
-						a.panel.clock.Set(t)
-					}
-					a.cleanup()
-				})
-			case <-changed:
-				seq := native.Sequence()
-				if seq != 0 && seq == last {
-					continue
-				}
-				last = seq
-				a.capture(false)
-			}
-		}
-	})
-}
-
-func (a *Application) capture(manual bool) {
-	if !manual && a.paused.Load() {
-		return
-	}
-	capture := func() {
-		cfg := a.preferences.Snapshot().Clipboard
-		data, source, err := native.SnapshotWithPolicy(cfg.Capture.Order, a.store.SourceApps)
-		if errors.Is(err, native.ErrBusy) {
-			select {
-			case <-a.ctx.Done():
-				return
-			case <-time.After(100 * time.Millisecond):
-			}
-			data, source, err = native.SnapshotWithPolicy(cfg.Capture.Order, a.store.SourceApps)
-		}
-		var saved bool
-		if err == nil && (manual || !a.paused.Load()) {
-			saved, err = a.store.CaptureWith(a.ctx, data, source, cfg)
-		}
-		if a.ctx.Err() != nil {
-			return
-		}
-		if saved || err != nil || manual {
-			a.scope.Post(func() {
-				if saved {
-					if a.window.Visible() {
-						a.panel.reload(true)
-					}
-					if cfg.History.MaxCount > 0 {
-						a.cleanup()
-					}
-				}
-				if manual {
-					a.show()
-				}
-				if err != nil {
-					a.panel.notice(friendly(err))
-				}
-			})
-		}
-	}
-	if manual {
-		a.jobs.Go(capture)
-	} else {
-		capture()
-	}
 }
 
 func (a *Application) cleanup() {
