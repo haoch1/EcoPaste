@@ -8,6 +8,11 @@
 [Windows 构建](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain) · [上游 2.0 源码](https://github.com/ayangweb/EcoPaste/tree/7c32f6855022f6353c07a9915816aed42196a507) · [许可证](LICENSE)
 </div>
 
+<p align="center">
+  <img src=".github/screenshots/panel.png" width="42%" alt="Windows 主面板，按分组查看图文和文件" />
+  <img src=".github/screenshots/settings-clipboard.png" width="47%" alt="剪贴板设置，调整格式优先级和保留策略" />
+</p>
+
 ## 开始使用
 
 当前为 **2.0 Windows 开发版**。在 [GitHub Actions](https://github.com/haoch1/EcoPaste/actions/workflows/ci.yml?query=branch%3Amain) 中打开最近一次成功的 `main` 构建，在 Artifacts 下载对应架构的压缩包。Intel 或 AMD 电脑选 `EcoPaste-windows-x64`，Windows on Arm 选 `EcoPaste-windows-arm64`。解压后运行 `EcoPaste.exe`。程序未签名。
@@ -16,6 +21,8 @@
 2. 在目标应用中按 **Alt+C**。输入关键词，或在顶部切换全部、收藏和自建分组。漏斗按钮可以在当前范围内继续按类型筛选。
 3. 用方向键选择记录，按 **Enter** 或双击粘贴。右键可以复制、加备注、置顶、移动到分组或删除。
 4. 按 **Alt+X** 打开设置。可以更改快捷键、显示密度、采集优先级、来源应用规则及历史保留策略。
+
+连续复制时，读取和保存分开执行。若 EcoPaste 还没读到内容，剪贴板就被再次覆盖，中间内容仍可能无法记录。
 
 如果目标窗口已经关闭、焦点变化或 Windows 拒绝模拟粘贴，请在目标窗口手动粘贴。托盘菜单可以暂停采集、读取当前剪贴板或退出。再次运行打包程序会唤回已有窗口。
 
