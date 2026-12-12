@@ -131,6 +131,24 @@ func TestHistoryGroups(t *testing.T) {
 	ui.Find("label:示例记录 002")
 }
 
+func TestPanelAndItemPinsAreIndependent(t *testing.T) {
+	ui := testPanel(t, 1)
+	p := ui.panel
+	ui.Focus("label:搜索剪贴板")
+	before := p.pinned.Get()
+	ui.Key("ctrl+p")
+	if p.pinned.Get() == before || p.page.Get().Items[0].IsPinned {
+		t.Fatal("窗口固定不应修改记录")
+	}
+	ui.Key("ctrl+t")
+	ui.WaitUntil(panelTimeout, func() bool { return len(p.page.Get().Items) == 1 && p.page.Get().Items[0].IsPinned })
+	ui.Key("ctrl+delete")
+	ui.WaitFor("text:"+i18n.T(i18n.ErrorDeletePinned), panelTimeout)
+	if p.sheet.Get() != nil || p.pinned.Get() == before {
+		t.Fatal("置顶记录必须受保护，窗口固定状态保持不变")
+	}
+}
+
 func TestHistoryConfirmDelete(t *testing.T) {
 	ui := testPanel(t, 1)
 	ui.Focus("label:搜索剪贴板")
@@ -150,7 +168,7 @@ func TestHistoryConfirmDelete(t *testing.T) {
 func TestHistoryClearKeepsProtectedItems(t *testing.T) {
 	ui := testPanel(t, 3)
 	ui.Focus("label:搜索剪贴板")
-	ui.Key("ctrl+p")
+	ui.Key("ctrl+t")
 	ui.WaitUntil(panelTimeout, func() bool {
 		items := ui.panel.page.Get().Items
 		return len(items) == 3 && items[0].IsPinned
@@ -187,7 +205,7 @@ func TestKeyboardPagination(t *testing.T) {
 	if id == "" || p.selected.Get() != count-1 {
 		t.Fatal("未选中最后一条记录")
 	}
-	ui.Key("ctrl+p")
+	ui.Key("ctrl+t")
 	ui.WaitUntil(panelTimeout, func() bool {
 		items := p.page.Get().Items
 		return p.selected.Get() == 0 && len(items) > 0 && items[0].ID == id && items[0].IsPinned

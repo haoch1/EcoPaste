@@ -148,6 +148,7 @@ func (w *preferencesWindow) runBackup(path, password string, importing bool) {
 				return
 			}
 			w.message.Set(i18n.T(i18n.BackupMergedTitle))
+			w.loadCounts()
 			a.panel.refreshGroups()
 			a.panel.reload(true)
 		})

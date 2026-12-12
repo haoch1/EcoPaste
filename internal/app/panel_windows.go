@@ -27,6 +27,7 @@ type panel struct {
 	clock                        *core.Signal[time.Time]
 	sheet                        *core.Signal[*prompt]
 	preview                      *desktop.Window
+	previewScope                 *core.Scope
 	previewValue                 *core.Signal[*previewContent]
 	previewRequest, groupRequest uint64
 	menus                        int
@@ -85,12 +86,16 @@ func (p *panel) render(cx *core.Scope) core.Node {
 	bind("ctrl+f", p.search.Focus)
 	bind("ctrl+k", p.showKeys)
 	bind("ctrl+o", func() { p.action(p.current(), "open") })
-	bind("ctrl+n", func() { p.editNote(p.current()) })
+	bind("ctrl+m", func() { p.editNote(p.current()) })
+	bind("ctrl+n", func() { p.editGroup("", "") })
+	bind("ctrl+p", func() { p.pinned.Set(!p.pinned.Get()) })
 	bind("ctrl+space", p.togglePreview)
 	// Leave the space bar available to the IME and multi-word queries.
 	cx.Effect(func() {
 		if p.query.Get() == "" {
 			bind("space", p.togglePreview)
+			bind("ctrl+c", func() { p.action(p.current(), "copy") })
+			bind("delete", func() { p.action(p.current(), "delete") })
 		}
 	})
 	for i := 0; i < 10; i++ {
@@ -103,7 +108,7 @@ func (p *panel) render(cx *core.Scope) core.Node {
 		})
 	}
 	bind("ctrl+d", func() { p.action(p.current(), "favorite") })
-	bind("ctrl+p", func() { p.action(p.current(), "pin") })
+	bind("ctrl+t", func() { p.action(p.current(), "pin") })
 	bind("ctrl+delete", func() { p.action(p.current(), "delete") })
 	bind("shift+enter", func() { p.action(p.current(), "plain") })
 	cx.OnKey("enter", func() { p.action(p.current(), "paste") })
@@ -118,7 +123,15 @@ func (p *panel) notice(text string) {
 		p.stopStatus()
 	}
 	p.status.Set(text)
-	p.stopStatus = p.cx.AfterFunc(3*time.Second, func() { p.status.Set("") })
+	p.cx.Post(func() {
+		if p.status.Get() != text {
+			return
+		}
+		if p.stopStatus != nil {
+			p.stopStatus()
+		}
+		p.stopStatus = p.cx.AfterFunc(3*time.Second, func() { p.status.Set("") })
+	})
 }
 
 func (p *panel) current() string {
@@ -159,7 +172,18 @@ func (p *panel) searchFor(s string) {
 	p.closePreview()
 	p.interrupt()
 	p.loading.Set(true)
-	p.stopSearch = p.cx.AfterFunc(85*time.Millisecond, func() { p.reload(false) })
+	// The clear button disappears with its query. A timer owned by that
+	// button would be cancelled during unmount and leave the panel loading.
+	if s == "" {
+		p.reload(false)
+		return
+	}
+	generation := p.request
+	p.cx.Post(func() {
+		if generation == p.request {
+			p.stopSearch = p.cx.AfterFunc(85*time.Millisecond, func() { p.reload(false) })
+		}
+	})
 }
 
 func (p *panel) interrupt() {
@@ -230,7 +254,7 @@ func (p *panel) fetch(more, keep bool) {
 				if !more {
 					p.page.Set(&database.Page{})
 				}
-				p.notice("无法读取历史记录")
+				p.notice(tr("无法读取历史记录", "Could not load history"))
 				return
 			}
 			if more {
@@ -273,9 +297,21 @@ func (p *panel) action(id, action string) {
 	if id == "" || p.loading.Get() {
 		return
 	}
-	if action == "delete" && p.app.config.GetUntracked().Clipboard.Content.ConfirmDelete {
-		p.confirmDelete(id)
-		return
+	if action == "delete" {
+		for _, item := range p.page.Get().Items {
+			if item.ID == id && item.IsFavorite {
+				p.notice(i18n.T(i18n.ErrorDeleteFavorite))
+				return
+			}
+			if item.ID == id && item.IsPinned {
+				p.notice(i18n.T(i18n.ErrorDeletePinned))
+				return
+			}
+		}
+		if p.app.config.GetUntracked().Clipboard.Content.ConfirmDelete {
+			p.confirmDelete(id)
+			return
+		}
 	}
 	if action == "open" {
 		p.openItem(id)
@@ -311,7 +347,7 @@ func (p *panel) write(id, action string) {
 	}
 	handle, ok := p.app.window.NativeHandle()
 	if !ok {
-		p.notice("面板尚未就绪")
+		p.notice(tr("面板尚未就绪", "The panel is not ready"))
 		return
 	}
 	target := native.Previous()
@@ -349,7 +385,7 @@ func (p *panel) write(id, action string) {
 					p.hide()
 				}
 			case !pasted:
-				p.notice("已复制，请在目标窗口手动粘贴")
+				p.notice(tr("已复制，请在目标窗口手动粘贴", "Copied. Paste in the destination window."))
 			case !p.pinned.Get():
 				p.hide()
 			}

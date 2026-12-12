@@ -179,8 +179,11 @@ func (p *panel) showKeys() {
 				{tr("粘贴纯文本", "Paste plain text"), "Shift+Enter"},
 				{tr("打开或定位", "Open or reveal"), "Ctrl+O"},
 				{tr("收藏", "Favorite"), "Ctrl+D"},
-				{tr("置顶", "Pin"), "Ctrl+P"},
-				{tr("编辑备注", "Edit note"), "Ctrl+N"},
+				{i18n.T(i18n.MenuCopy), "Ctrl+C"},
+				{i18n.T(i18n.MenuPin), "Ctrl+T"},
+				{tr("编辑备注", "Edit note"), "Ctrl+M"},
+				{i18n.T(i18n.PanelPinWindow), "Ctrl+P"},
+				{i18n.T(i18n.PanelNewGroup), "Ctrl+N"},
 				{tr("删除", "Delete"), "Ctrl+Delete"},
 			} {
 				rows = append(rows, core.View{Class: "flex-row items-center h-6", Children: []core.Node{

@@ -181,6 +181,9 @@ func TestWindowsPanel(t *testing.T) {
 				}
 				return p.page.Get().Total == int64(len(entries)) && len(p.groups.Get()) == 2 && a.window.Visible()
 			}, false},
+			{"preview", func() { p.move(1); p.togglePreview() }, func() bool {
+				return p.preview.Visible() && p.previewValue.Get() != nil && p.previewValue.Get().image != ""
+			}, false},
 			{"search", func() { p.searchFor("大理") }, func() bool { return !p.loading.Get() && p.page.Get().Total == 2 && p.current() == result.Items[0].ID }, false},
 			{"empty", func() { p.searchFor("山城夜景") }, func() bool { return !p.loading.Get() && p.page.Get().Total == 0 && p.current() == "" }, false},
 			{"group", func() { p.searchFor(""); p.collection(group.ID, false) }, func() bool { return !p.loading.Get() && p.page.Get().Total == 3 }, false},
@@ -189,6 +192,11 @@ func TestWindowsPanel(t *testing.T) {
 		for i, name := range []string{"appearance", "clipboard", "interaction", "data", "system", "about"} {
 			stages = append(stages, shot{"settings-" + name, func() { a.prefs.tab.Set(i + 1) }, func() bool { return a.prefs.tab.Get() == i+1 }, true})
 		}
+		stages = append(stages, shot{"appearance-dark", func() {
+			a.prefs.window.Close()
+			a.applyAppearance(settings.Appearance{Language: settings.LanguageZhCN, Theme: settings.ThemeDark})
+			p.collection("", false)
+		}, func() bool { return p.surface.Env().Dark() && p.page.Get().Total == int64(len(entries)) }, false})
 		var next func(int)
 		next = func(index int) {
 			if index >= len(stages) {
@@ -209,6 +217,14 @@ func TestWindowsPanel(t *testing.T) {
 					t.Errorf("%s 状态异常，当前列表 %d 条", scene.name, p.page.Get().Total)
 				}
 				surface := p.surface
+				if scene.name == "preview" {
+					if p.previewScope == nil {
+						t.Error("预览窗口未创建")
+						cx.Post(func() { next(index + 1) })
+						return
+					}
+					surface = p.previewScope
+				}
 				if scene.prefs {
 					if a.prefs == nil || a.prefs.scope == nil {
 						cx.Quit()
@@ -246,6 +262,9 @@ func checkSnapshot(t *testing.T, out, name string, data []byte, prefs bool) {
 		return
 	}
 	minW, minH := 400, 520
+	if name == "preview" {
+		minW, minH = 360, 290
+	}
 	if prefs {
 		minW, minH = 480, 350
 	}

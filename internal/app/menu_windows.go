@@ -115,7 +115,10 @@ func (p *panel) rowMenu(row database.Item, at core.Point) {
 	groups = append(groups, desktop.MenuItem{Separator: true}, menuItem(i18n.T(i18n.PanelNewGroup), tabler.Plus(), func() { p.editGroupFor("", "", id) }))
 	folder := menuItem(i18n.T(i18n.MenuMoveToGroup), tabler.Folder(), nil)
 	folder.Items = groups
-	items = append(items, folder, desktop.MenuItem{Separator: true}, menuItem(i18n.T(i18n.CommonDelete), tabler.Trash(), act("delete")))
+	items = append(items, folder)
+	if !row.IsFavorite && !row.IsPinned {
+		items = append(items, desktop.MenuItem{Separator: true}, menuItem(i18n.T(i18n.CommonDelete), tabler.Trash(), act("delete")))
+	}
 	p.popup(items, at)
 }
 

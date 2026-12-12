@@ -112,6 +112,7 @@ func previewExcerpt(text string) string {
 }
 
 func (p *panel) previewView(cx *core.Scope) core.Node {
+	p.previewScope = cx
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		c := palette(cx)
 		content := p.previewValue.Get()

@@ -35,18 +35,9 @@ func (a *Application) showPreferences() {
 	w := &preferencesWindow{app: a}
 	a.prefs = w
 	w.window = desktop.OpenWindow(a.scope, desktop.WindowOptions{
-		Title: "EcoPaste", Key: "preferences", Width: 536, Height: 504, Material: desktop.WindowMaterialMica,
-		Constraints: core.WindowConstraints{MinWidth: 506, MinHeight: 380, MaxWidth: 780, MaxHeight: 820},
+		Title: "EcoPaste", Key: "preferences", Width: 504, Height: 420, Material: desktop.WindowMaterialMica,
+		Constraints: core.WindowConstraints{MinWidth: 480, MinHeight: 380, MaxWidth: 780, MaxHeight: 820},
 	}, w.render)
-	w.window.OnClosing(w.scope, func(closing *desktop.WindowClosing) {
-		if w.busy.Get() {
-			closing.Cancel()
-			return
-		}
-		if a.prefs == w {
-			a.prefs = nil
-		}
-	})
 	w.window.Focus()
 	w.loadCounts()
 }
@@ -62,11 +53,40 @@ func (w *preferencesWindow) loadCounts() {
 
 func (w *preferencesWindow) render(cx *core.Scope) core.Node {
 	w.scope = cx
+	desktop.CurrentWindow(cx).OnClosing(cx, func(closing *desktop.WindowClosing) {
+		if w.busy.Get() {
+			closing.Cancel()
+			return
+		}
+		if w.app.prefs == w {
+			w.app.prefs = nil
+		}
+	})
 	w.tab = core.NewSignal(cx, 0)
 	w.sheet = core.NewSignal(cx, (*prompt)(nil))
 	w.message = core.NewSignal(cx, "")
 	w.busy = core.NewSignal(cx, false)
 	w.counts = core.NewSignal(cx, database.ItemCounts{})
+	measured := core.NewSignal(cx, core.Points(0))
+	var lastHeight, lastAvailable core.Points
+	cx.Effect(func() {
+		pageHeight := measured.Get()
+		env := cx.Env()
+		frame := desktop.Frame(cx)
+		if pageHeight <= 0 || frame.Height <= 0 || env.Minimized() || env.Maximized() || env.FullScreen() {
+			return
+		}
+		area := workArea(env.Display())
+		if area.Size.Height == 0 || (lastHeight == pageHeight && lastAvailable == area.Size.Height) {
+			return
+		}
+		lastHeight, lastAvailable = pageHeight, area.Size.Height
+		chrome := max(0, min(100, frame.Height-env.Window().Height))
+		target := preferencesFrame(frame, area, chrome, pageHeight)
+		if target.Height > 0 && (target.Height != frame.Height || target.Move) {
+			desktop.SetWindowFrame(cx, target)
+		}
+	})
 	cx.OnKey("escape", func() {
 		if w.sheet.Get() != nil {
 			w.sheet.Set(nil)
@@ -90,7 +110,7 @@ func (w *preferencesWindow) render(cx *core.Scope) core.Node {
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					page := w.pages(c, *cfg)
 					return core.Scroll{Class: "flex-1", Children: []core.Node{
-						core.View{Class: "px-7 pt-5 pb-6 gap-5", Children: page},
+						core.View{Class: "px-7 pt-5 pb-6 gap-5", Children: page, OnLayout: func(b core.Bounds) { measured.Set(b.Size.Height) }},
 					}}
 				}),
 				core.Show{When: func() bool { return w.message.Get() != "" }, Then: func(*core.Scope) core.Node {
@@ -170,7 +190,7 @@ func (w *preferencesWindow) apply(change func(*settings.Settings)) {
 	}
 	w.app.config.Set(&next)
 	if previous.General.TrayIcon != next.General.TrayIcon || previous.Shortcuts != next.Shortcuts {
-		w.app.syncDesktop(previous)
+		w.app.scope.Post(func() { w.app.syncDesktop(previous) })
 	}
 	if previous.Clipboard.History != next.Clipboard.History {
 		w.app.cleanup()
@@ -256,4 +276,23 @@ func picker[T comparable](w *preferencesWindow, c colors, title string, current 
 		},
 		Children: []core.Node{core.Text{Content: value, Style: core.Style{Color: c.ink, FontSize: 13}}, glyph(tabler.ChevronDown(), 14, c.muted)},
 	})
+}
+
+// NSGo reports an outer Windows frame and a content size. Keep the chrome
+// separate when following the active settings page, anchored at the top.
+func preferencesFrame(current desktop.WindowFrame, area core.Bounds, chrome, page core.Points) desktop.WindowFrame {
+	if area.Size.Height <= 0 || current.Width <= 0 {
+		return desktop.WindowFrame{}
+	}
+	const nav = 71
+	height := min(max(nav+page, 420), 680) + chrome
+	height = min(height, max(380+chrome, area.Size.Height-24))
+	next := desktop.WindowFrame{Height: height}
+	bottom := area.Origin.Y + area.Size.Height - 12
+	if current.Y+height > bottom {
+		next.X = current.X
+		next.Y = max(area.Origin.Y, bottom-height)
+		next.Move = next.Y != current.Y
+	}
+	return next
 }

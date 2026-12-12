@@ -3,6 +3,7 @@
 package app
 
 import (
+	"math"
 	"time"
 
 	letsicons "github.com/ayangweb/nsgo-iconify/icons/lets-icons"
@@ -27,9 +28,9 @@ type colors struct {
 
 func palette(cx *core.Scope) colors {
 	c := colors{ink: core.RGB(0x1b1c20), muted: core.RGB(0x50535c), detail: core.RGB(0x626570),
-		surface: core.RGBA(0xeceef4, .58), nav: core.RGBA(0xedeff6, .6), chip: core.RGBA(0xffffff, .74),
-		card: core.RGBA(0xffffff, .45), lift: core.RGBA(0xffffff, .76), line: core.RGBA(0x191d28, .10), field: core.RGBA(0xffffff, .85),
-		accent: core.RGB(0x0068d9), selection: core.RGB(0x0966d7), destructive: core.RGB(0xc72726)}
+		surface: core.RGBA(0xf3f6fc, .68), nav: core.RGBA(0xf6f8fc, .65), chip: core.RGBA(0xffffff, .69),
+		card: core.RGBA(0xffffff, .34), lift: core.RGBA(0xffffff, .65), line: core.RGBA(0x191d28, .10), field: core.RGBA(0xffffff, .85),
+		accent: core.RGB(0x0066d6), selection: core.RGB(0x0966d7), destructive: core.RGB(0xc72726)}
 	if cx.Env().Dark() {
 		c = colors{dark: true, ink: core.RGB(0xf5f5f7), muted: core.RGB(0xc2c3ca), detail: core.RGB(0xb8bac4),
 			surface: core.RGBA(0x222328, .65), nav: core.RGBA(0x303136, .70), chip: core.RGBA(0xffffff, .18),
@@ -109,49 +110,104 @@ func (p *panel) view(cx *core.Scope) core.Node {
 	}}
 }
 
+// Fit labels using the same DirectWrite metrics as the UI. Compact only
+// when needed. Never let a long group displace the two fixed collections,
+// the add button or the draggable area.
+type collectionTab struct {
+	title, id string
+	favorite  bool
+	dot       core.Color
+	width     core.Points
+}
+
+func fitTabs(width core.Points, tabs []collectionTab, active string) (visible []collectionTab, pad, gap core.Points, overflow bool) {
+	const reserved = 12 + 8 + 26 + 5 + 20
+	free := max(0, width-reserved)
+	pad, gap = 11, 5
+	span := func(t collectionTab) core.Points { return 2*pad + 16 + t.width + gap }
+	total := core.Points(0)
+	for _, t := range tabs {
+		total += span(t)
+	}
+	if total > free {
+		pad, gap = 6, 2
+		total = 0
+		for _, t := range tabs {
+			total += span(t)
+		}
+	}
+	if total <= free {
+		return tabs, pad, gap, false
+	}
+	overflow = len(tabs) > 2
+	if overflow {
+		free -= 26 + gap
+	}
+	for i, t := range tabs {
+		if i < 2 || span(t) <= free {
+			visible = append(visible, t)
+			free -= span(t)
+		} else {
+			break
+		}
+	}
+	if active != "" {
+		for _, t := range tabs[len(visible):] {
+			if t.id != active {
+				continue
+			}
+			for span(t) > free && len(visible) > 2 {
+				free += span(visible[len(visible)-1])
+				visible = visible[:len(visible)-1]
+			}
+			if free >= 2*pad+16+gap+18 {
+				t.width = min(t.width, free-2*pad-16-gap)
+				visible = append(visible, t)
+			}
+			break
+		}
+	}
+	return
+}
+
 func (p *panel) navigation(c colors) core.Node {
 	return core.View{Class: "flex-row items-center pl-3 pr-2", Style: core.Style{Height: core.Pt(navHeight), CornerRadius: navHeight / 2, Background: c.nav, Gap: 5},
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				items := []core.Node{
-					p.capsule(c, i18n.T(i18n.PanelAll), "", false, core.RGB(0x9899a1)),
-					p.capsule(c, i18n.T(i18n.PanelFavorites), "", true, core.RGB(0xff375f)),
+				tabs := []collectionTab{{title: i18n.T(i18n.PanelAll), dot: core.RGB(0x9899a1)}, {title: i18n.T(i18n.PanelFavorites), favorite: true, dot: core.RGB(0xff375f)}}
+				for _, g := range p.groups.Get() {
+					tabs = append(tabs, collectionTab{title: g.Name, id: g.ID, dot: core.RGB(0x5856d6)})
 				}
-				groups := p.groups.Get()
-				// Reserve the last slot for the chosen collection when it is off the bar.
-				available := 2
-				if p.surface.Env().WindowFrame().Width < 385 || i18n.Current() == i18n.LanguageEnUS {
-					available = 1
+				for i := range tabs {
+					size := cx.MeasureText(tabs[i].title, core.Font{Size: 13, Weight: 500})
+					tabs[i].width = min(132, core.Points(math.Ceil(float64(size.Width)))+1)
 				}
-				for i := 0; i < min(len(groups), available); i++ {
-					g := groups[i]
-					if i == available-1 && len(groups) > available {
-						for _, candidate := range groups[i:] {
-							if candidate.ID == p.group.Get() {
-								g = candidate
-								break
-							}
-						}
-					}
-					items = append(items, p.capsule(c, g.Name, g.ID, false, core.RGB(0x6456cb)))
+				width := cx.Env().Window().Width
+				if width <= 0 {
+					width = 420
 				}
-				if len(groups) > available {
+				visible, pad, gap, more := fitTabs(width, tabs, p.group.Get())
+				var items []core.Node
+				for _, tab := range visible {
+					items = append(items, p.capsule(c, tab, pad))
+				}
+				if more {
 					items = append(items, tool(c, tr("所有分组", "All Groups"), tabler.Dots(), nil, p.groupsMenu))
 				}
-				return core.View{Class: "flex-row items-center", Style: core.Style{Gap: 5}, Children: items}
+				return core.View{Class: "flex-row items-center", Style: core.Style{Gap: gap}, Children: items}
 			}),
 			drag(),
 			tool(c, i18n.T(i18n.PanelNewGroup), tabler.Plus(), nil, func(core.PressEvent) { p.editGroup("", "") }),
-		},
-	}
+		}}
 }
 
-func (p *panel) capsule(c colors, title, id string, fav bool, dot core.Color) core.Node {
+func (p *panel) capsule(c colors, tab collectionTab, pad core.Points) core.Node {
+	title, id, fav, dot := tab.title, tab.id, tab.favorite, tab.dot
 	active := func() bool { return p.favorite.Get() == fav && p.group.Get() == id }
 	v := core.View{Class: "flex-row items-center justify-center cursor-pointer hover:bg-zinc-500/10",
 		NoFocus: true, Role: core.RoleButton, Label: title, Selected: active,
 		StyleFunc: func() core.Style {
-			s := core.Style{Height: core.Pt(30), CornerRadius: 15, Gap: 6, Padding: core.Edges{Left: 11, Right: 11}}
+			s := core.Style{Height: core.Pt(30), CornerRadius: 15, Gap: 6, Padding: core.Edges{Left: pad, Right: pad}}
 			if active() {
 				s.Background = c.chip
 			}
@@ -160,10 +216,10 @@ func (p *panel) capsule(c colors, title, id string, fav bool, dot core.Color) co
 		OnPress: func(core.PressEvent) { p.collection(id, fav) },
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(10), Height: core.Pt(10), CornerRadius: 5, Background: dot}},
-			core.Text{Content: title, MaxLines: 1, StyleFunc: func() core.Style {
+			core.Text{Content: title, MaxLines: 1, EllipsizeMode: core.EllipsizeTail, StyleFunc: func() core.Style {
 				s := core.Style{FontSize: 13, Color: c.muted}
 				if id != "" {
-					s.MaxWidth = core.Pt(46)
+					s.MaxWidth = core.Pt(tab.width)
 				}
 				if active() {
 					s.Color = c.ink
@@ -174,6 +230,7 @@ func (p *panel) capsule(c colors, title, id string, fav bool, dot core.Color) co
 		},
 	}
 	if id != "" {
+		v.Tooltip = hint(title)
 		v.OnContextMenu = func(e core.ContextMenuEvent) { p.groupMenu(id, title, e.PagePosition) }
 	}
 	return v

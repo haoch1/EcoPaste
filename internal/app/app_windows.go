@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/haoch1/EcoPaste/internal/clipboard"
+	"github.com/haoch1/EcoPaste/internal/database"
 	"github.com/haoch1/EcoPaste/internal/i18n"
 	"github.com/haoch1/EcoPaste/internal/native"
 	"github.com/haoch1/EcoPaste/internal/settings"
@@ -127,20 +128,25 @@ func (a *Application) syncDesktop(old *settings.Settings) {
 		if a.hotkeys != nil {
 			a.hotkeys.Dispose()
 		}
-		a.hotkeys = a.scope.Child()
-		for key, fn := range map[string]func(){cfg.Shortcuts.OpenClipboard: a.toggle, cfg.Shortcuts.OpenPreference: a.showPreferences} {
-			if key == "" {
-				continue
-			}
-			shortcut := desktop.RegisterHotKey(a.hotkeys, strings.ToLower(key), fn)
-			a.hotkeys.Effect(func() {
-				switch shortcut.State() {
-				case desktop.HotKeyTaken, desktop.HotKeyUnsupported:
-					a.panel.notice(key + tr(" 不可用，请在设置里更改", " unavailable, change it in Settings"))
-					a.ensureTray()
+		// Register under the new child owner, never the settings button that
+		// happened to trigger the update. Disposing the child releases both.
+		keys := a.scope.Child()
+		a.hotkeys = keys
+		keys.Post(func() {
+			for key, fn := range map[string]func(){cfg.Shortcuts.OpenClipboard: a.toggle, cfg.Shortcuts.OpenPreference: a.showPreferences} {
+				if key == "" {
+					continue
 				}
-			})
-		}
+				shortcut := desktop.RegisterHotKey(keys, strings.ToLower(key), fn)
+				keys.Effect(func() {
+					switch shortcut.State() {
+					case desktop.HotKeyTaken, desktop.HotKeyUnsupported:
+						a.panel.notice(key + tr(" 不可用，请在设置里更改", " unavailable, change it in Settings"))
+						a.ensureTray()
+					}
+				})
+			}
+		})
 	}
 	if cfg.General.TrayIcon {
 		a.ensureTray()
@@ -301,6 +307,9 @@ func (a *Application) cleanup() {
 }
 
 func friendly(err error) string {
+	if errors.Is(err, database.ErrProtected) {
+		return tr("请先取消收藏或置顶", "Remove the favorite or pin before deleting")
+	}
 	for _, known := range []error{native.ErrBusy, native.ErrChanged, native.ErrWrite, clipboard.ErrTooLarge, clipboard.ErrMissing, clipboard.ErrPlain, clipboard.ErrImage, clipboard.ErrCorrupt} {
 		if errors.Is(err, known) {
 			return known.Error()
