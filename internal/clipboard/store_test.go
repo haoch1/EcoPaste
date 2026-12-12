@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/haoch1/EcoPaste/internal/database"
+	"github.com/haoch1/EcoPaste/internal/settings"
 )
 
 func testStore(t *testing.T) *Store {
@@ -84,7 +85,9 @@ func TestHistory(t *testing.T) {
 func TestContent(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()
-	if ok, err := s.Capture(ctx, Payload{Text: "-----BEGIN PRIVATE KEY-----"}, Source{}); ok || err != nil {
+	cfg := settings.Default().Clipboard
+	cfg.Sensitive.Handling = settings.SecretHandlingSkip
+	if ok, err := s.CaptureWith(ctx, Payload{Text: "-----BEGIN PRIVATE KEY-----"}, Source{}, cfg); ok || err != nil {
 		t.Fatal("secret persisted")
 	}
 	p := Payload{Text: "你好", Rich: Rich{HTML: []byte("<b>你好</b>"), RTF: []byte{0xff, 'R'}}}
@@ -146,7 +149,7 @@ func TestFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(MaxBytes); err != nil {
+	if err := f.Truncate(MaxBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
@@ -158,11 +161,8 @@ func TestFiles(t *testing.T) {
 	if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
 		t.Fatal("copied a file into images")
 	}
-	if err := os.Truncate(f.Name(), MaxBytes+1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Capture(t.Context(), p, Source{}); err != ErrTooLarge {
-		t.Fatal("size guard", err)
+	if restored, err := s.Restore(t.Context(), id, false); err != nil || len(restored.Files) != 1 || restored.Files[0] != f.Name() {
+		t.Fatal("large external file should be restored by path", err)
 	}
 	if err := os.Remove(f.Name()); err != nil {
 		t.Fatal(err)

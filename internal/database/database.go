@@ -66,6 +66,33 @@ func Open(path string) (*DB, error) {
 	return d, nil
 }
 
+// OpenSnapshot opens an existing backup database without changing its schema or contents.
+func OpenSnapshot(ctx context.Context, path string) (*DB, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", databaseURI(path)+"?mode=ro&immutable=1&_pragma=trusted_schema(0)")
+	if err != nil {
+		return nil, fmt.Errorf("open database snapshot: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("read database snapshot schema version: %w", err)
+	}
+	if version != schemaVersion {
+		db.Close()
+		return nil, fmt.Errorf("unsupported database schema version: %d", version)
+	}
+	if err := validateSnapshot(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &DB{sql: db, search: db}, nil
+}
+
 func databaseURI(path string) string {
 	path = filepath.ToSlash(path)
 	if len(path) > 1 && path[1] == ':' {
@@ -75,7 +102,12 @@ func databaseURI(path string) string {
 }
 
 // Close flushes and closes the database.
-func (d *DB) Close() error { return errors.Join(d.search.Close(), d.sql.Close()) }
+func (d *DB) Close() error {
+	if d.search == d.sql {
+		return d.sql.Close()
+	}
+	return errors.Join(d.search.Close(), d.sql.Close())
+}
 
 // queryStringSet reads one text column into a set, collapsing duplicates.
 func (d *DB) queryStringSet(ctx context.Context, query string, args ...any) (map[string]struct{}, error) {

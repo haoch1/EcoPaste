@@ -149,8 +149,8 @@ func (d *DB) Upsert(ctx context.Context, item *Item) (id string, deduplicated bo
 	// Take a write lock before testing for duplicates. A repeated copy never
 	// binds the full body or rewrites its FTS index.
 	err = tx.QueryRowContext(ctx, `UPDATE clipboard_items
-  SET use_count=use_count+1, updated_at=?, source_app_id=?
-  WHERE content_hash=? RETURNING id`, now(), item.SourceAppID, item.ContentHash).Scan(&id)
+  SET use_count=use_count+1, updated_at=?, source_app_id=?, is_sensitive=MAX(is_sensitive,?)
+  WHERE content_hash=? RETURNING id`, now(), item.SourceAppID, item.IsSensitive, item.ContentHash).Scan(&id)
 	if err == nil {
 		if err := tx.Commit(); err != nil {
 			return "", false, err
@@ -196,7 +196,7 @@ func itemArgs(item *Item) []any {
 
 const listColumns = `clipboard_items.id, clipboard_items.kind, clipboard_items.sub_kind,
 	clipboard_items.group_id, clipboard_items.source_app_id,
-	CASE WHEN clipboard_items.kind = 'text' THEN '' ELSE clipboard_items.content END,
+	CASE WHEN clipboard_items.kind = 'image' THEN clipboard_items.content ELSE '' END,
 	clipboard_items.content_hash,
 	NULL,
 	clipboard_items.summary, clipboard_items.file_types, clipboard_items.size,
@@ -218,8 +218,8 @@ func (d *DB) FindByID(ctx context.Context, id string) (*Item, error) {
 	return item, nil
 }
 
-// Page returns one page and the total that matches its filters. Text
-// content and all search bodies are omitted; FindByID loads the full value.
+// Page omits text, full file lists and search bodies. Only the image name
+// needs to be fetched alongside summaries. FindByID loads the full value.
 func (d *DB) Page(ctx context.Context, q Query) (Page, error) {
 	tx, err := d.search.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -375,6 +375,33 @@ func (d *DB) TogglePinned(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("toggle item pinned: %w", err)
 	}
 	return value, nil
+}
+
+// SetNote replaces an item's note without touching updated_at.
+func (d *DB) SetNote(ctx context.Context, id string, note *string) error {
+	_, err := d.sql.ExecContext(ctx, "UPDATE clipboard_items SET note = ? WHERE id = ?", note, id)
+	if err != nil {
+		return fmt.Errorf("update item note: %w", err)
+	}
+	return nil
+}
+
+// MarkFavorite sets the favorite flag without touching updated_at.
+func (d *DB) MarkFavorite(ctx context.Context, id string) error {
+	if _, err := d.sql.ExecContext(ctx,
+		"UPDATE clipboard_items SET is_favorite = 1 WHERE id = ?", id); err != nil {
+		return fmt.Errorf("mark item favorite: %w", err)
+	}
+	return nil
+}
+
+// SetGroup moves an item into a group without touching updated_at.
+func (d *DB) SetGroup(ctx context.Context, id string, groupID *string) error {
+	_, err := d.sql.ExecContext(ctx, "UPDATE clipboard_items SET group_id = ? WHERE id = ?", groupID, id)
+	if err != nil {
+		return fmt.Errorf("update item group: %w", err)
+	}
+	return nil
 }
 
 // Delete removes one item.

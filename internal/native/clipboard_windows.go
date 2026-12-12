@@ -7,13 +7,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"image/png"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/haoch1/EcoPaste/internal/capture"
 	"github.com/haoch1/EcoPaste/internal/clipboard"
+	"github.com/haoch1/EcoPaste/internal/sourceapp"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,7 +37,6 @@ var (
 	getData    = user.NewProc("GetClipboardData")
 	setData    = user.NewProc("SetClipboardData")
 	sequence   = user.NewProc("GetClipboardSequenceNumber")
-	queryFile  = shell.NewProc("DragQueryFileW")
 	alloc      = kernel.NewProc("GlobalAlloc")
 	free       = kernel.NewProc("GlobalFree")
 	lock       = kernel.NewProc("GlobalLock")
@@ -103,30 +105,53 @@ func readMemory(id uintptr, limit int) ([]byte, error) {
 	return data, nil
 }
 
-func readDrop() ([]string, error) {
-	h, _, _ := getData.Call(cfDrop)
-	if h == 0 {
-		return nil, ErrBusy
+// DROPFILES uses a byte offset followed by a double-NUL-terminated list.
+// Walk it once after CloseClipboard. DragQueryFileW by index would rescan
+// the preceding names for each file in a large Explorer selection.
+func decodeDrop(data []byte) ([]string, error) {
+	if len(data) < 20 {
+		return nil, clipboard.ErrCorrupt
 	}
-	count, _, _ := queryFile.Call(h, 0xffffffff, 0, 0)
-	if count > 65536 {
-		return nil, clipboard.ErrTooLarge
+	start := int(le.Uint32(data))
+	if start < 20 || start >= len(data) {
+		return nil, clipboard.ErrCorrupt
 	}
-	paths := make([]string, 0, count)
-	total := uintptr(0)
-	for i := range count {
-		n, _, _ := queryFile.Call(h, i, 0, 0)
-		total += n
-		if n == 0 || n > 32767 || total > clipboard.MaxBytes/2 {
-			return nil, clipboard.ErrCorrupt
+	step := 1
+	if le.Uint32(data[16:]) != 0 {
+		step = 2
+	}
+	var paths []string
+	for i := start; i+step <= len(data); i += step {
+		if i-start > 32767*step {
+			return nil, clipboard.ErrTooLarge
 		}
-		buf := make([]uint16, n+1)
-		if got, _, _ := queryFile.Call(h, i, uintptr(unsafe.Pointer(&buf[0])), n+1); got != n {
-			return nil, clipboard.ErrMissing
+		if data[i] != 0 || step == 2 && data[i+1] != 0 {
+			continue
 		}
-		paths = append(paths, windows.UTF16ToString(buf))
+		if i == start {
+			if len(paths) > 0 {
+				return paths, nil
+			}
+			break
+		}
+		if len(paths) == 65536 {
+			return nil, clipboard.ErrTooLarge
+		}
+		if step == 2 {
+			paths = append(paths, parseText(data[start:i]))
+		} else {
+			// Older sources use the current Windows ANSI code page.
+			buf := make([]uint16, i-start)
+			const mbErrInvalidChars = 8
+			n, err := windows.MultiByteToWideChar(0, mbErrInvalidChars, &data[start], int32(i-start), &buf[0], int32(len(buf)))
+			if err != nil {
+				return nil, clipboard.ErrCorrupt
+			}
+			paths = append(paths, windows.UTF16ToString(buf[:n]))
+		}
+		start = i + step
 	}
-	return paths, nil
+	return nil, clipboard.ErrCorrupt
 }
 
 func parseText(data []byte) string {
@@ -191,10 +216,46 @@ func pngBytes(data []byte) ([]byte, error) {
 	return nil, clipboard.ErrImage
 }
 
-// Snapshot copies handles while the clipboard is open. Decode and resolve
-// the application icon only after releasing the global clipboard lock.
-func Snapshot() (p clipboard.Payload, source clipboard.Source, err error) {
-	var bitmap, text []byte
+func Snapshot() (clipboard.Payload, clipboard.Source, error) {
+	return SnapshotWithPolicy(nil, nil)
+}
+
+// Rich formats are optional, and are only useful alongside usable plain
+// text. Prefer the configured format when both cannot fit in the budget.
+func readRich(id uintptr, limit int) []byte {
+	if limit <= 0 || !has(id) {
+		return nil
+	}
+	raw, _ := readMemory(id, limit)
+	if len(raw) == 0 || raw[0] == 0 {
+		return nil
+	}
+	return raw
+}
+
+func readImage() (encoded, bitmap []byte, err error) {
+	for _, id := range [...]uintptr{cfPNG, cfDIBV5, cfDIB} {
+		if !has(id) {
+			continue
+		}
+		var raw []byte
+		raw, err = readMemory(id, clipboard.MaxBytes)
+		if err != nil {
+			continue
+		}
+		if id == cfPNG {
+			return raw, nil, nil
+		}
+		return nil, raw, nil
+	}
+	return nil, nil, err
+}
+
+// SnapshotWithPolicy copies only the chosen representation under the clipboard
+// lock. Decode images, file lists and source icons after releasing it.
+func SnapshotWithPolicy(order []capture.Kind, policy *sourceapp.Policy) (p clipboard.Payload, source clipboard.Source, err error) {
+	order = capture.NormalizeOrder(order)
+	var bitmap, text, drop []byte
 	var process string
 	err = withClipboard(0, func() error {
 		if excluded() {
@@ -202,40 +263,59 @@ func Snapshot() (p clipboard.Payload, source clipboard.Source, err error) {
 		}
 		hwnd, _, _ := owner.Call()
 		process = sourcePath(windows.HWND(hwnd))
-		if privateApp(process) {
+		if process != "" && policy.BlocksCapture(filepath.Base(process)) {
 			return nil
 		}
 		var e error
-		switch {
-		case has(cfDrop):
-			p.Files, e = readDrop()
-		case has(cfPNG):
-			p.PNG, e = readMemory(cfPNG, clipboard.MaxBytes)
-		case has(cfDIBV5) || has(cfDIB):
-			if has(cfDIBV5) {
-				bitmap, e = readMemory(cfDIBV5, clipboard.MaxBytes)
+		var emptyText bool
+		for _, kind := range order {
+			switch kind {
+			case capture.Files:
+				if !has(cfDrop) {
+					continue
+				}
+				drop, e = readMemory(cfDrop, clipboard.MaxBytes)
+			case capture.Image:
+				p.PNG, bitmap, e = readImage()
+				if e == nil && p.PNG == nil && bitmap == nil {
+					continue
+				}
+			case capture.HTML, capture.RTF, capture.Text:
+				if emptyText || !has(cfUnicode) {
+					continue
+				}
+				switch kind {
+				case capture.HTML:
+					p.HTML = readRich(cfHTML, clipboard.MaxBytes)
+					if len(p.HTML) == 0 {
+						continue
+					}
+					p.RTF = readRich(cfRTF, clipboard.MaxBytes-len(p.HTML))
+				case capture.RTF:
+					p.RTF = readRich(cfRTF, clipboard.MaxBytes)
+					if len(p.RTF) == 0 {
+						continue
+					}
+					p.HTML = readRich(cfHTML, clipboard.MaxBytes-len(p.RTF))
+				}
+				text, e = readMemory(cfUnicode, clipboard.MaxBytes)
+				if e == nil && (len(text) < 2 || le.Uint16(text) == 0) {
+					// Some applications publish an empty text placeholder
+					// alongside a real image or file selection.
+					text, p.Rich, emptyText = nil, clipboard.Rich{}, true
+					continue
+				}
 			}
-			if bitmap == nil && has(cfDIB) {
-				bitmap, e = readMemory(cfDIB, clipboard.MaxBytes)
-			}
-		case has(cfUnicode):
-			text, e = readMemory(cfUnicode, clipboard.MaxBytes)
-			if e != nil {
-				return e
-			}
-			if has(cfHTML) {
-				p.HTML, _ = readMemory(cfHTML, clipboard.MaxBytes)
-			}
-			if has(cfRTF) {
-				p.RTF, _ = readMemory(cfRTF, clipboard.MaxBytes-len(p.HTML))
-			}
+			return e
 		}
-		return e
+		return nil
 	})
 	if err != nil {
 		return clipboard.Payload{}, clipboard.Source{}, err
 	}
 	switch {
+	case drop != nil:
+		p.Files, err = decodeDrop(drop)
 	case text != nil:
 		p.Text = parseText(text)
 		p.HTML, p.RTF = richBytes(p.HTML), richBytes(p.RTF)
@@ -245,7 +325,7 @@ func Snapshot() (p clipboard.Payload, source clipboard.Source, err error) {
 		p.PNG, err = decodeDIB(bitmap)
 	}
 	if err == nil && (p.Text != "" || len(p.Files) > 0 || len(p.PNG) > 0) {
-		source = sourceInfo(process)
+		source = SourceInfo(process)
 	}
 	return
 }

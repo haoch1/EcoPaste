@@ -150,6 +150,23 @@ func sourcePath(hwnd windows.HWND) string {
 	}
 	var pid uint32
 	windows.GetWindowThreadProcessId(hwnd, &pid)
+	return processPath(pid)
+}
+
+// ForegroundApp matches the executable IDs used by the wake exclusion list.
+func ForegroundApp() string {
+	var pid uint32
+	windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), &pid)
+	if pid == windows.GetCurrentProcessId() {
+		return ""
+	}
+	if path := processPath(pid); path != "" {
+		return strings.ToLower(filepath.Base(path))
+	}
+	return ""
+}
+
+func processPath(pid uint32) string {
 	if pid == 0 {
 		return ""
 	}
@@ -166,26 +183,26 @@ func sourcePath(hwnd windows.HWND) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-func privateApp(path string) bool {
-	switch strings.ToLower(filepath.Base(path)) {
-	case "1password.exe", "1password7.exe", "keepass.exe", "keepassxc.exe", "bitwarden.exe", "dashlane.exe", "enpass.exe", "nordpass.exe", "keeper.exe":
-		return true
-	}
-	return false
-}
-
 func Dialog(msg string) {
 	title, _ := windows.UTF16PtrFromString("EcoPaste")
 	text, _ := windows.UTF16PtrFromString(msg)
 	windows.MessageBox(0, text, title, windows.MB_OK|windows.MB_ICONINFORMATION|windows.MB_SETFOREGROUND)
 }
 
-func OpenFolder(path string) error {
-	p, e := windows.UTF16PtrFromString(path)
-	if e != nil {
-		return e
+// Confirm defaults to Cancel. Dismissing the window or a failed dialog
+// must never authorize the operation.
+func Confirm(title, detail string) bool {
+	caption, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return false
 	}
-	return windows.ShellExecute(0, nil, p, nil, nil, windows.SW_SHOWNORMAL)
+	text, err := windows.UTF16PtrFromString(detail)
+	if err != nil {
+		return false
+	}
+	selection, err := windows.MessageBox(0, text, caption, windows.MB_OKCANCEL|windows.MB_DEFBUTTON2|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
+	const idOK = 1
+	return err == nil && selection == idOK
 }
 
 // One capture service per interactive Windows session, including portable copies.

@@ -6,13 +6,17 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/haoch1/EcoPaste/internal/capture"
 	"github.com/haoch1/EcoPaste/internal/clipboard"
+	"github.com/haoch1/EcoPaste/internal/sourceapp"
 )
 
 func TestTextFormats(t *testing.T) {
@@ -29,9 +33,6 @@ func TestTextFormats(t *testing.T) {
 	}
 	if string(richBytes([]byte("html\x00unused"))) != "html" {
 		t.Fatal("unexpected padding in rich text")
-	}
-	if !privateApp("C:\\Program Files\\BitWarden.EXE") || privateApp("C:\\Editor\\my-keepass.exe") {
-		t.Fatal("invalid private application match")
 	}
 	if unsafe.Sizeof(uintptr(0)) == 8 && (unsafe.Sizeof(keyboardInput{}) != 40 || unsafe.Offsetof(keyboardInput{}.Key) != 8 || unsafe.Sizeof(message{}) != 48) {
 		t.Fatal("unexpected Win32 ABI layout")
@@ -50,6 +51,31 @@ func TestPNGAllocation(t *testing.T) {
 	}
 	if _, err := pngBytes(b.Bytes()[:b.Len()-1]); err == nil {
 		t.Fatal("truncated PNG accepted")
+	}
+}
+
+func TestDropList(t *testing.T) {
+	names := []string{"C:\\项目\\🍃.png", "D:\\Space here\\file.txt"}
+	wide, err := encodeDrop(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := decodeDrop(append(slices.Clone(wide), 'x', 1)); err != nil || !slices.Equal(got, names) {
+		t.Fatalf("Unicode file list %q, %v", got, err)
+	}
+	ansi := append(make([]byte, 24), "C:\\one\x00D:\\two\x00\x00"...)
+	le.PutUint32(ansi, 24)
+	if got, err := decodeDrop(ansi); err != nil || !slices.Equal(got, []string{"C:\\one", "D:\\two"}) {
+		t.Fatalf("ANSI file list %q, %v", got, err)
+	}
+	for _, data := range [][]byte{nil, wide[:19], wide[:20], wide[:len(wide)-1], ansi[:len(ansi)-1], make([]byte, 24)} {
+		if _, err := decodeDrop(data); err != clipboard.ErrCorrupt {
+			t.Errorf("invalid DROPFILES of size %d accepted, err = %v", len(data), err)
+		}
+	}
+	large := append(slices.Clone(wide[:20]), strings.Repeat("x\x00\x00\x00", 65537)...)
+	if _, err := decodeDrop(append(large, 0, 0)); err != clipboard.ErrTooLarge {
+		t.Fatalf("excessive count err = %v", err)
 	}
 }
 
@@ -125,6 +151,15 @@ listening:
 		expectEmpty()
 	}
 	put(p, &entry{id: cfHistory, data: []byte{1, 0, 0, 0}})
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := sourceapp.NewPolicy()
+	policy.Apply(sourceapp.Permission{AppID: filepath.Base(exe), Mode: sourceapp.ModeBlockCapture})
+	if got, source, err := SnapshotWithPolicy(nil, policy); err != nil || got.Text != "" || source.Name != "" {
+		t.Fatal("private source was captured", err)
+	}
 	got, _, err := Snapshot()
 	if err != nil || got.Text != p.Text || !bytes.Equal(got.HTML, p.HTML) || !bytes.Equal(got.RTF, p.RTF) {
 		t.Fatal("rich text round trip", err)
@@ -150,5 +185,54 @@ listening:
 	got, _, err = Snapshot()
 	if err != nil || !bytes.Equal(got.PNG, data.Bytes()) {
 		t.Fatal("PNG round trip", err)
+	}
+
+	// A single Windows clipboard can expose multiple representations.
+	// Only the winning one, plus its rich-text fallbacks, should survive.
+	drop, err := encodeDrop(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := entries(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := append(items[:len(items)-1], entry{id: cfDrop, data: drop}, entry{id: cfPNG, data: data.Bytes()})
+	if _, err := writeEntries(hwnd, mixed, Sequence()); err != nil {
+		t.Fatal(err)
+	}
+	for _, first := range capture.DefaultOrder() {
+		got, _, err := SnapshotWithPolicy([]capture.Kind{first}, nil)
+		if err != nil {
+			t.Fatalf("%s priority: %v", first, err)
+		}
+		switch first {
+		case capture.Files:
+			if !slices.Equal(got.Files, files) || got.Text != "" || len(got.PNG) != 0 {
+				t.Fatal("files should win")
+			}
+		case capture.Image:
+			if !bytes.Equal(got.PNG, data.Bytes()) || got.Text != "" || len(got.Files) != 0 {
+				t.Fatal("image should win")
+			}
+		case capture.HTML, capture.RTF:
+			if got.Text != p.Text || !bytes.Equal(got.HTML, p.HTML) || !bytes.Equal(got.RTF, p.RTF) || len(got.Files)+len(got.PNG) != 0 {
+				t.Fatalf("%s should win with all rich formats", first)
+			}
+		case capture.Text:
+			if got.Text != p.Text || len(got.Files)+len(got.PNG)+len(got.HTML)+len(got.RTF) != 0 {
+				t.Fatal("plain text should win without formatting")
+			}
+		}
+	}
+	put(clipboard.Payload{Text: p.Text}, &entry{id: cfDrop, data: drop})
+	got, _, err = SnapshotWithPolicy([]capture.Kind{capture.HTML, capture.RTF, capture.Image, capture.Files}, nil)
+	if err != nil || !slices.Equal(got.Files, files) {
+		t.Fatal("missing rich representations incorrectly chose text before files", err)
+	}
+	put(clipboard.Payload{PNG: data.Bytes()}, &entry{id: cfUnicode, data: []byte{0, 0}})
+	got, _, err = SnapshotWithPolicy([]capture.Kind{capture.Text}, nil)
+	if err != nil || !bytes.Equal(got.PNG, data.Bytes()) {
+		t.Fatal("empty text hid an image", err)
 	}
 }

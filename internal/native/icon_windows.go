@@ -30,7 +30,8 @@ var (
 	cacheMu      sync.Mutex
 )
 
-func sourceInfo(path string) clipboard.Source {
+// SourceInfo resolves a source executable to its basename and cached PNG icon.
+func SourceInfo(path string) clipboard.Source {
 	if path == "" {
 		return clipboard.Source{}
 	}
