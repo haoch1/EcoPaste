@@ -1,15 +1,9 @@
-# Rust
-/target
-Cargo.lock
-
-# Release artifacts
-/dist
-
-# Local runtime data
-*.db
-*.db-wal
-*.db-shm
-*.ecopastebak
-/cas/
-/data-location
-.DS_Store
+/dist/
+/images/
+/ecopaste.db*
+*.exe
+*.syso
+*.test
+*.out
+/.idea/
+/.vscode/

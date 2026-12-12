@@ -1,46 +1,84 @@
-name: CI (Windows 原生 Rust + GPUI 快速校验)
+name: Windows 构建与验证
 
 on:
   push:
-    branches: ["main", "master"]
-    paths-ignore:
-      - "README.md"
-      - "docs/**"
-      - "LICENSE"
+    branches: [main, 'codex/**']
   pull_request:
-    paths-ignore:
-      - "README.md"
-      - "docs/**"
-      - "LICENSE"
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  windows-ci:
-    name: Windows (格式 + Clippy + 单测 + GPUI 编译校验)
-    runs-on: windows-latest
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: go.sum
 
-      - uses: Swatinem/rust-cache@v2
+      - name: 检查格式和依赖完整性
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = git ls-files '*.go'
+          $bad = gofmt -l $files
+          if ($bad) { throw "请先格式化 $bad" }
+          go mod tidy -diff
+          go mod verify
 
-      - name: 检查 Rust 代码格式
-        run: cargo fmt --all -- --check
+      - name: 静态分析与单元测试
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go vet ./...
+          go test -v -count=1 ./...
 
-      - name: Clippy 静态检查（零警告）
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: 验证 Windows 主面板
+        id: panel
+        run: |
+          $env:ECOPASTE_SMOKE_DIR = Join-Path $env:RUNNER_TEMP 'ecopaste-smoke'
+          New-Item -ItemType Directory -Path $env:ECOPASTE_SMOKE_DIR | Out-Null
+          go test -run '^TestWindowsPanel$' -count=1 -timeout=60s -v ./internal/app
 
-      - name: 运行核心引擎单元测试
-        run: cargo test --workspace --exclude ecopaste-gpui
+      - name: 保存主面板截图
+        if: "!cancelled() && steps.panel.outcome != 'skipped'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EcoPaste-panel
+          path: ${{ runner.temp }}/ecopaste-smoke/panel.png
+          if-no-files-found: error
+          retention-days: 3
 
-      - name: 校验 GPUI Windows 原生应用编译
-        run: cargo build -p ecopaste-gpui
+      - name: 构建并校验两种架构的单文件程序
+        run: ./scripts/build.ps1
+
+      - name: 保存 Windows x64 程序
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EcoPaste-windows-x64
+          path: dist/x64/EcoPaste.exe
+          if-no-files-found: error
+          retention-days: 3
+      - name: 保存 Windows ARM64 程序
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EcoPaste-windows-arm64
+          path: dist/arm64/EcoPaste.exe
+          if-no-files-found: error
+          retention-days: 3
