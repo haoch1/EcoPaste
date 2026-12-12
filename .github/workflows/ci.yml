@@ -35,6 +35,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: 检查格式和依赖完整性
+        id: checks
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $files = git ls-files '*.go'
@@ -51,6 +52,7 @@ jobs:
 
       - name: 验证 Windows 主面板
         id: panel
+        if: "!cancelled() && steps.checks.outcome == 'success'"
         run: |
           $env:ECOPASTE_SMOKE_DIR = Join-Path $env:RUNNER_TEMP 'ecopaste-smoke'
           New-Item -ItemType Directory -Path $env:ECOPASTE_SMOKE_DIR | Out-Null
@@ -66,6 +68,7 @@ jobs:
           retention-days: 3
 
       - name: 构建并校验两种架构的单文件程序
+        if: "!cancelled() && steps.checks.outcome == 'success'"
         run: ./scripts/build.ps1
 
       - name: 保存 Windows x64 程序

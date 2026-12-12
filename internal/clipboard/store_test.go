@@ -171,3 +171,54 @@ func TestFiles(t *testing.T) {
 		t.Fatal("missing file", err)
 	}
 }
+
+func TestDeleteKeepsOtherReferences(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, Payload{PNG: b.Bytes()})
+	first := page(t, s, database.Query{}).Items[0]
+	id, _, err := s.DB.Upsert(ctx, &database.Item{Kind: database.KindImage, Content: first.Content, ContentHash: "another-reference"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Restore(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.Thumbnail(first.Content)); !os.IsNotExist(err) {
+		t.Fatal("unused thumbnail kept")
+	}
+}
+
+func TestDeleteLeavesExternalFile(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	path := filepath.Join(filepath.Dir(s.dir), "outside.png")
+	if err := os.WriteFile(path, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, Payload{Files: []string{path}})
+	id := page(t, s, database.Query{}).Items[0].ID
+	if err := s.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := s.DB.Upsert(ctx, &database.Item{Kind: database.KindImage, Content: "../outside.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, id); err != ErrCorrupt {
+		t.Fatalf("traversal: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "untouched" {
+		t.Fatal("external file modified")
+	}
+}

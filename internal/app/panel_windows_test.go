@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,6 +40,35 @@ func TestSwatch(t *testing.T) {
 	}
 }
 
+// A deterministic landscape exercises thumbnail sizing and color channels
+// without downloading a photo or reading anything from the desktop.
+func samplePNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 640, 288))
+	for x := 0; x < 640; x++ {
+		for y := 0; y < 288; y++ {
+			u, v := float64(x)/640, float64(y)/288
+			sky := math.Min(1, v*1.7)
+			c := color.RGBA{uint8(82 + 166*sky), uint8(152 + 72*sky), uint8(231 - 25*sky), 255}
+			if math.Hypot((u-.66)*640, (v-.35)*288) < 30 {
+				c = color.RGBA{255, 248, 215, 255}
+			}
+			for i, ridge := range []color.RGBA{{158, 178, 205, 255}, {91, 144, 188, 255}, {39, 98, 149, 255}, {23, 58, 100, 255}} {
+				z := float64(i)
+				if v > .46+.14*z+.09*math.Sin(u*6+z*2)+.04*math.Cos(u*15+z)+.022*math.Sin(u*32+z) {
+					c = ridge
+				}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
 // TestWindowsPanel opens only the production panel in a disposable database.
 // No clipboard listener, global shortcuts or real user records are involved.
 func TestWindowsPanel(t *testing.T) {
@@ -53,10 +85,7 @@ func TestWindowsPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	photo, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src/image/png/testdata/benchRGB.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	photo := samplePNG(t)
 	path := filepath.Join(t.TempDir(), "产品说明.pdf")
 	if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
 		t.Fatal(err)
@@ -84,6 +113,10 @@ func TestWindowsPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The test runner starts us on a worker goroutine. Keep the HWND and
+	// its message pump on the creating thread, like nsgo.Run from main.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	captured := make(chan bool, 1)
 	nsgo.Run(func(cx *core.Scope) {
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
@@ -125,12 +158,15 @@ func TestWindowsPanel(t *testing.T) {
 						}
 					}
 					captured <- true
-					a.panel.searchFor("收藏")
-					cx.AfterFunc(650*time.Millisecond, func() {
-						if a.panel.page.Get().Total != 1 || a.panel.current() != result.Items[0].ID {
-							t.Error("搜索与选中状态不一致")
-						}
-						cx.Quit()
+					cx.Post(func() {
+						a.panel.searchFor("收藏")
+						cx.AfterFunc(650*time.Millisecond, func() {
+							if a.panel.page.Get().Total != 1 || a.panel.current() != result.Items[0].ID {
+								t.Error("搜索与选中状态不一致")
+							}
+							t.Log("搜索验证完成，退出窗口")
+							cx.Quit()
+						})
 					})
 				})
 			})
